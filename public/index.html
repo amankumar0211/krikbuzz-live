@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1117">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>Krikbuzz Live</title>
 <style>
 :root{--bg:#0e1117;--card:#161b22;--ink:#e6edf3;--muted:#8b949e;--accent:#2ea043;--warn:#d29922;--bad:#f85149;--line:#30363d;--info:#58a6ff}
@@ -38,7 +41,8 @@ ul{list-style:none;margin:0;padding:0}
 .err{color:var(--bad);min-height:1.3em;margin:6px 0 0}
 .ok{color:var(--accent);min-height:1.3em;margin:6px 0 0}
 .muted{color:var(--muted)}
-.banner{background:#3d1f1f;border:1px solid var(--bad);border-radius:8px;padding:10px;margin:0 12px;max-width:936px;margin-left:auto;margin-right:auto}
+.banner{background:#3d1f1f;border:1px solid var(--bad);border-radius:8px;padding:10px;margin:12px auto 0;max-width:936px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.banner.offline{background:#3a2f12;border-color:var(--warn)}
 table{width:100%;border-collapse:collapse}
 td,th{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
@@ -46,6 +50,7 @@ dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);bord
 dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
 .stack{display:grid;gap:8px}
+.sr{position:absolute;left:-9999px}
 </style>
 </head>
 <body>
@@ -66,6 +71,10 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
     <div class="score" id="score" aria-live="polite">–</div>
     <div class="meta" id="overs"></div>
     <div class="meta" id="rr"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="alertsBtn" type="button" hidden>Wicket alerts: off</button>
+    </div>
+    <p id="alertsMsg" class="muted" style="margin:6px 0 0;font-size:13px" aria-live="polite"></p>
   </section>
 
   <section class="card" aria-labelledby="predH">
@@ -108,6 +117,7 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
     <form id="askForm" class="row">
       <label class="sr" for="askInput">Your question</label>
       <input id="askInput" maxlength="300" placeholder="e.g. who is the top scorer?" autocomplete="off">
+      <button id="micBtn" type="button" aria-label="Ask by voice" hidden>🎤</button>
       <button class="primary" type="submit">Ask</button>
     </form>
     <p id="answer" class="muted" aria-live="polite" style="margin:10px 0 0">Answers come only from this match's stored data.</p>
@@ -140,11 +150,12 @@ const BASE = `/api/matches/${MATCH}`;
 const $ = (s) => document.querySelector(s);
 let token = localStorage.getItem('kb_token');
 let user = JSON.parse(localStorage.getItem('kb_user') || 'null');
-let lastSeq = 0;               // highest seq rendered; used for dedupe and reconnect replay
-let cur = null;                // { innings, openOver, matchNo }
+let lastSeq = 0;      // highest seq rendered: dedupes replays and drives reconnect replay
+let cur = null;       // { innings, openOver, matchNo }
 let ws = null;
 let retry = 0;
 let authMode = 'login';
+let pushEnabled = false;
 
 async function api(path, { method = 'GET', body } = {}) {
   const headers = {};
@@ -167,10 +178,9 @@ function renderScore(sc, innings) {
 }
 
 function updatePredictionUI() {
-  const buttons = document.querySelectorAll('#buckets button');
   if (!cur) return;
   $('#overLabel').textContent = `Over ${cur.openOver + 1}, innings ${cur.innings}`;
-  buttons.forEach((b) => { b.disabled = false; });
+  document.querySelectorAll('#buckets button').forEach((b) => { b.disabled = false; });
 }
 
 function setPredStatus(text, cls = 'ok') {
@@ -190,12 +200,12 @@ function addBall(b) {
   const feed = $('#feed');
   if (feed.querySelector('.muted')) feed.innerHTML = '';
   const li = document.createElement('li');
+  li.dataset.seq = b.seq;
   const lbl = document.createElement('span');
   lbl.className = 'lbl';
   lbl.textContent = label(b);
   const txt = document.createElement('span');
-  const cls = b.wicket ? 'w' : b.runs === 6 ? 's6' : b.runs === 4 ? 's4' : '';
-  if (cls) txt.className = cls;
+  txt.className = b.wicket ? 'w' : b.runs === 6 ? 's6' : b.runs === 4 ? 's4' : '';
   txt.textContent = b.commentary;
   li.append(lbl, txt);
   feed.prepend(li);
@@ -205,7 +215,13 @@ function addBall(b) {
   updatePredictionUI();
 }
 
-function addChat(m, append = false) {
+// A richer AI line for a ball that is already on screen replaces the template text in place.
+function updateCommentary(seq, text) {
+  const li = document.querySelector(`#feed li[data-seq="${seq}"]`);
+  if (li) li.lastChild.textContent = text;
+}
+
+function addChat(m) {
   const list = $('#chat');
   if (list.querySelector('.muted')) list.innerHTML = '';
   const li = document.createElement('li');
@@ -213,7 +229,7 @@ function addChat(m, append = false) {
   who.className = 'who';
   who.textContent = `${m.user.name}: `;
   li.append(who, document.createTextNode(m.text));
-  if (append) list.append(li); else list.append(li);
+  list.append(li);
   list.scrollTop = list.scrollHeight;
 }
 
@@ -239,17 +255,9 @@ async function loadLeaderboard() {
   try {
     const { leaderboard } = await api(`${BASE}/leaderboard`);
     renderLeaderboard(leaderboard);
-  } catch (err) {
+  } catch {
     $('#lb').innerHTML = '<p class="err">Could not load the leaderboard.</p>';
   }
-}
-
-async function refreshState() {
-  const s = await api(BASE);
-  renderScore(s, s.innings);
-  cur = { innings: s.innings, openOver: s.openOver, matchNo: s.matchNo };
-  $('#matchName').textContent = s.name;
-  updatePredictionUI();
 }
 
 function setConn(live, text) {
@@ -264,7 +272,7 @@ function connect() {
   ws.onopen = () => { retry = 0; setConn(true, 'Live'); };
   ws.onmessage = (e) => handle(JSON.parse(e.data));
   ws.onclose = () => {
-    setConn(false, 'Reconnecting…');
+    setConn(false, navigator.onLine ? 'Reconnecting…' : 'Offline');
     const delay = Math.min(10_000, 500 * 2 ** retry);
     retry += 1;
     setTimeout(connect, delay); // reconnects with ?since=lastSeq, so missed balls replay
@@ -274,7 +282,8 @@ function connect() {
 function handle(m) {
   switch (m.type) {
     case 'ball': addBall(m); break;
-    case 'chat': addChat(m.message, true); break;
+    case 'commentary': updateCommentary(m.seq, m.text); break;
+    case 'chat': addChat(m.message); break;
     case 'leaderboard': renderLeaderboard(m.leaderboard); break;
     case 'innings_end':
     case 'match_end':
@@ -285,9 +294,16 @@ function handle(m) {
   }
 }
 
+async function refreshState() {
+  const s = await api(BASE);
+  renderScore(s, s.innings);
+  cur = { innings: s.innings, openOver: s.openOver, matchNo: s.matchNo };
+  $('#matchName').textContent = s.name;
+  updatePredictionUI();
+}
+
 function renderUser() {
-  const btn = $('#authBtn');
-  btn.textContent = user ? `${user.name} · Log out` : 'Log in';
+  $('#authBtn').textContent = user ? `${user.name} · Log out` : 'Log in';
 }
 
 function openAuth() {
@@ -295,8 +311,16 @@ function openAuth() {
   $('#email').focus();
 }
 
+function showOffline(on) {
+  $('#banner').classList.toggle('offline', on);
+  $('#banner').hidden = !on;
+  $('#bannerText').textContent = on
+    ? 'Offline. Showing the last saved scorecard. Live updates resume when you reconnect.'
+    : '';
+  $('#retry').hidden = on;
+}
+
 async function init() {
-  $('#banner').hidden = true;
   renderUser();
   try {
     const s = await api(BASE);
@@ -310,15 +334,92 @@ async function init() {
     const { messages } = await api(`${BASE}/chat`);
     $('#chat').innerHTML = '';
     if (!messages.length) $('#chat').innerHTML = '<li class="muted">No messages yet.</li>';
-    messages.forEach((m) => addChat(m, true));
+    messages.forEach(addChat);
     await loadLeaderboard();
+    $('#banner').hidden = true;
+    showOffline(!navigator.onLine);
   } catch (err) {
-    $('#bannerText').textContent = `Could not load the match: ${err.message}. `;
-    $('#banner').hidden = false;
+    if (!navigator.onLine || err.status === 503) {
+      showOffline(true); // cached data is shown by the service worker when available
+    } else {
+      $('#bannerText').textContent = `Could not load the match: ${err.message}. `;
+      $('#banner').hidden = false;
+    }
   }
   connect();
+  setupAlerts();
 }
 
+// ---------- wicket alerts (Web Push) ----------
+async function setupAlerts() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+  try {
+    await navigator.serviceWorker.register('/sw.js');
+    const key = await api('/api/push/key');
+    if (!key.enabled) return;
+    pushEnabled = true;
+    $('#alertsBtn').hidden = false;
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    setAlertsState(!!existing);
+  } catch {
+    /* push is optional */
+  }
+}
+
+function setAlertsState(on) {
+  $('#alertsBtn').textContent = `Wicket alerts: ${on ? 'on' : 'off'}`;
+  $('#alertsBtn').setAttribute('aria-pressed', String(on));
+}
+
+function b64ToUint8(b64) {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+$('#alertsBtn').addEventListener('click', async () => {
+  if (!user) return openAuth();
+  const msg = $('#alertsMsg');
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const existing = await reg.pushManager.getSubscription();
+    if (existing) { await existing.unsubscribe(); setAlertsState(false); msg.textContent = 'Wicket alerts turned off on this device.'; return; }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { msg.textContent = 'Notifications were not allowed.'; return; }
+    const { publicKey } = await api('/api/push/key');
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToUint8(publicKey) });
+    await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+    setAlertsState(true);
+    msg.textContent = 'You will get a notification for every wicket.';
+  } catch (err) {
+    msg.textContent = `Could not turn on alerts: ${err.message}`;
+  }
+});
+
+// ---------- voice Ask (browser speech recognition, where supported) ----------
+(function setupVoice() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) return;
+  const mic = $('#micBtn');
+  mic.hidden = false;
+  mic.addEventListener('click', () => {
+    if (!user) return openAuth();
+    const rec = new Rec();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    mic.setAttribute('aria-pressed', 'true');
+    rec.onresult = (e) => {
+      $('#askInput').value = e.results[0][0].transcript;
+      $('#askForm').requestSubmit();
+    };
+    rec.onend = () => mic.setAttribute('aria-pressed', 'false');
+    rec.onerror = () => { $('#answer').textContent = 'Voice input did not work. Type your question instead.'; };
+    rec.start();
+  });
+})();
+
+// ---------- predictions, chat, ask ----------
 $('#buckets').addEventListener('click', async (e) => {
   const bucket = e.target.closest('button')?.dataset.bucket;
   if (!bucket) return;
@@ -326,6 +427,7 @@ $('#buckets').addEventListener('click', async (e) => {
   try {
     await api(`${BASE}/predictions`, { method: 'POST', body: { innings: cur.innings, over: cur.openOver, bucket } });
     setPredStatus(`Locked in ${bucket} runs for over ${cur.openOver + 1}. Scored after the over.`);
+    loadLeaderboard();
   } catch (err) {
     setPredStatus(err.status === 409 ? 'Locked, or you already predicted this over.' : err.message, 'err');
   }
@@ -362,6 +464,7 @@ $('#askForm').addEventListener('submit', async (e) => {
   }
 });
 
+// ---------- auth ----------
 $('#authBtn').addEventListener('click', () => {
   if (!user) return openAuth();
   token = null; user = null;
@@ -399,6 +502,8 @@ $('#authForm').addEventListener('submit', async (e) => {
   }
 });
 
+window.addEventListener('online', () => { showOffline(false); connect(); init(); });
+window.addEventListener('offline', () => showOffline(true));
 $('#retry').addEventListener('click', init);
 init();
 </script>
