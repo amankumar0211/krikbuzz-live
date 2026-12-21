@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Krikbuzz Live</title>
+<style>
+:root{--bg:#0e1117;--card:#161b22;--ink:#e6edf3;--muted:#8b949e;--accent:#2ea043;--warn:#d29922;--bad:#f85149;--line:#30363d;--info:#58a6ff}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:1}
+h1{font-size:18px;margin:0}
+main{display:grid;gap:12px;padding:12px;max-width:960px;margin:0 auto}
+@media (min-width:800px){main{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+h2{font-size:13px;margin:0 0 10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;align-items:center;gap:6px}
+.score{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}
+.meta{color:var(--muted);font-variant-numeric:tabular-nums}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--bad);display:inline-block}
+.dot.on{background:var(--accent)}
+button{font:inherit;color:var(--ink);background:#21262d;border:1px solid var(--line);border-radius:8px;padding:8px 12px;cursor:pointer;min-height:40px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,input:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+input{font:inherit;background:#0d1117;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:40px;width:100%}
+.row{display:flex;gap:8px;align-items:stretch}
+.row>input{flex:1}
+.buckets{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.buckets button{flex:1;min-width:90px}
+ul{list-style:none;margin:0;padding:0}
+#feed{max-height:340px;overflow:auto}
+#feed li{padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:10px}
+.lbl{min-width:44px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.w{color:var(--bad)}.s6{color:var(--info)}.s4{color:var(--warn)}
+#chat{max-height:260px;overflow:auto;margin-bottom:10px}
+#chat li{padding:4px 0;overflow-wrap:anywhere}
+.who{color:var(--muted);font-size:13px}
+.err{color:var(--bad);min-height:1.3em;margin:6px 0 0}
+.ok{color:var(--accent);min-height:1.3em;margin:6px 0 0}
+.muted{color:var(--muted)}
+.banner{background:#3d1f1f;border:1px solid var(--bad);border-radius:8px;padding:10px;margin:0 12px;max-width:936px;margin-left:auto;margin-right:auto}
+table{width:100%;border-collapse:collapse}
+td,th{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:12px;max-width:360px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
+.stack{display:grid;gap:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Krikbuzz Live</h1>
+  <button id="authBtn" type="button">Log in</button>
+</header>
+
+<div id="banner" class="banner" role="alert" hidden>
+  <span id="bannerText"></span>
+  <button id="retry" type="button">Retry</button>
+</div>
+
+<main>
+  <section class="card" aria-labelledby="sbH">
+    <h2 id="sbH"><span id="dot" class="dot" aria-hidden="true"></span><span id="conn">Connecting…</span></h2>
+    <div id="matchName" class="meta">Loading match…</div>
+    <div class="score" id="score" aria-live="polite">–</div>
+    <div class="meta" id="overs"></div>
+    <div class="meta" id="rr"></div>
+  </section>
+
+  <section class="card" aria-labelledby="predH">
+    <h2 id="predH">Predict the next over</h2>
+    <div id="overLabel" class="meta">Waiting for the match…</div>
+    <div class="buckets" id="buckets" role="group" aria-label="Runs in the next over">
+      <button type="button" data-bucket="0-5" disabled>0–5 runs</button>
+      <button type="button" data-bucket="6-10" disabled>6–10 runs</button>
+      <button type="button" data-bucket="11+" disabled>11+ runs</button>
+    </div>
+    <p id="predStatus" class="ok" aria-live="polite"></p>
+    <p class="muted" style="margin:4px 0 0;font-size:13px">Predictions lock when the over's first ball is bowled. 10 points for the right bucket, 3 for the adjacent one.</p>
+  </section>
+
+  <section class="card wide" aria-labelledby="feedH">
+    <h2 id="feedH">Ball by ball</h2>
+    <ul id="feed" role="log" aria-live="polite" aria-label="Ball by ball commentary">
+      <li class="muted">Loading deliveries…</li>
+    </ul>
+  </section>
+
+  <section class="card" aria-labelledby="lbH">
+    <h2 id="lbH">Leaderboard</h2>
+    <div id="lb" aria-live="polite"><p class="muted">Loading…</p></div>
+  </section>
+
+  <section class="card" aria-labelledby="chatH">
+    <h2 id="chatH">Fan chat</h2>
+    <ul id="chat" aria-label="Chat messages"><li class="muted">Loading chat…</li></ul>
+    <form id="chatForm" class="row">
+      <label class="sr" for="chatInput">Message</label>
+      <input id="chatInput" maxlength="280" placeholder="Say something about the match" autocomplete="off">
+      <button class="primary" type="submit">Send</button>
+    </form>
+    <p id="chatErr" class="err" role="status"></p>
+  </section>
+
+  <section class="card wide" aria-labelledby="askH">
+    <h2 id="askH">Ask the match</h2>
+    <form id="askForm" class="row">
+      <label class="sr" for="askInput">Your question</label>
+      <input id="askInput" maxlength="300" placeholder="e.g. who is the top scorer?" autocomplete="off">
+      <button class="primary" type="submit">Ask</button>
+    </form>
+    <p id="answer" class="muted" aria-live="polite" style="margin:10px 0 0">Answers come only from this match's stored data.</p>
+  </section>
+</main>
+
+<dialog id="authDlg" aria-labelledby="authTitle">
+  <form id="authForm" method="dialog" class="stack">
+    <h2 id="authTitle">Log in</h2>
+    <label for="email">Email</label>
+    <input id="email" name="email" type="email" required autocomplete="email">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required minlength="8" autocomplete="current-password">
+    <div id="nameWrap" hidden>
+      <label for="name">Display name</label>
+      <input id="name" name="name" maxlength="40" autocomplete="nickname">
+    </div>
+    <p id="authErr" class="err" role="status"></p>
+    <div class="row">
+      <button id="authSubmit" class="primary" type="submit">Log in</button>
+      <button id="authSwitch" type="button">Need an account?</button>
+      <button id="authClose" type="button">Close</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const MATCH = 'demo';
+const BASE = `/api/matches/${MATCH}`;
+const $ = (s) => document.querySelector(s);
+let token = localStorage.getItem('kb_token');
+let user = JSON.parse(localStorage.getItem('kb_user') || 'null');
+let lastSeq = 0;               // highest seq rendered; used for dedupe and reconnect replay
+let cur = null;                // { innings, openOver, matchNo }
+let ws = null;
+let retry = 0;
+let authMode = 'login';
+
+async function api(path, { method = 'GET', body } = {}) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.message || data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+function renderScore(sc, innings) {
+  $('#score').textContent = `${sc.runs}/${sc.wickets}`;
+  $('#overs').textContent = `Overs ${sc.overs}${sc.target ? ` · Target ${sc.target}` : ''}`;
+  $('#rr').textContent = `Run rate ${Number(sc.runRate).toFixed(2)} · Innings ${innings}`;
+}
+
+function updatePredictionUI() {
+  const buttons = document.querySelectorAll('#buckets button');
+  if (!cur) return;
+  $('#overLabel').textContent = `Over ${cur.openOver + 1}, innings ${cur.innings}`;
+  buttons.forEach((b) => { b.disabled = false; });
+}
+
+function setPredStatus(text, cls = 'ok') {
+  const el = $('#predStatus');
+  el.textContent = text;
+  el.className = cls;
+}
+
+function label(b) {
+  if (b.legal) return `${b.over + 1}.${b.ballNo}`;
+  return `${b.over + 1}.${b.extra === 'wide' ? 'wd' : 'nb'}`;
+}
+
+function addBall(b) {
+  if (b.seq <= lastSeq) return; // dedupe replayed or repeated balls
+  lastSeq = b.seq;
+  const feed = $('#feed');
+  if (feed.querySelector('.muted')) feed.innerHTML = '';
+  const li = document.createElement('li');
+  const lbl = document.createElement('span');
+  lbl.className = 'lbl';
+  lbl.textContent = label(b);
+  const txt = document.createElement('span');
+  const cls = b.wicket ? 'w' : b.runs === 6 ? 's6' : b.runs === 4 ? 's4' : '';
+  if (cls) txt.className = cls;
+  txt.textContent = b.commentary;
+  li.append(lbl, txt);
+  feed.prepend(li);
+  while (feed.children.length > 100) feed.lastChild.remove();
+  renderScore(b.score, b.innings);
+  cur = { innings: b.innings, openOver: b.openOver, matchNo: b.matchNo };
+  updatePredictionUI();
+}
+
+function addChat(m, append = false) {
+  const list = $('#chat');
+  if (list.querySelector('.muted')) list.innerHTML = '';
+  const li = document.createElement('li');
+  const who = document.createElement('span');
+  who.className = 'who';
+  who.textContent = `${m.user.name}: `;
+  li.append(who, document.createTextNode(m.text));
+  if (append) list.append(li); else list.append(li);
+  list.scrollTop = list.scrollHeight;
+}
+
+function renderLeaderboard(rows) {
+  const box = $('#lb');
+  if (!rows.length) { box.innerHTML = '<p class="muted">No predictions yet. Make the first one.</p>'; return; }
+  const table = document.createElement('table');
+  table.innerHTML = '<thead><tr><th scope="col">Fan</th><th scope="col" class="num">Points</th><th scope="col" class="num">Scored</th></tr></thead>';
+  const tbody = document.createElement('tbody');
+  rows.slice(0, 20).forEach((r) => {
+    const tr = document.createElement('tr');
+    const n = document.createElement('td'); n.textContent = r.name;
+    const p = document.createElement('td'); p.className = 'num'; p.textContent = r.points;
+    const s = document.createElement('td'); s.className = 'num'; s.textContent = r.settled;
+    tr.append(n, p, s);
+    tbody.append(tr);
+  });
+  table.append(tbody);
+  box.replaceChildren(table);
+}
+
+async function loadLeaderboard() {
+  try {
+    const { leaderboard } = await api(`${BASE}/leaderboard`);
+    renderLeaderboard(leaderboard);
+  } catch (err) {
+    $('#lb').innerHTML = '<p class="err">Could not load the leaderboard.</p>';
+  }
+}
+
+async function refreshState() {
+  const s = await api(BASE);
+  renderScore(s, s.innings);
+  cur = { innings: s.innings, openOver: s.openOver, matchNo: s.matchNo };
+  $('#matchName').textContent = s.name;
+  updatePredictionUI();
+}
+
+function setConn(live, text) {
+  $('#dot').classList.toggle('on', live);
+  $('#conn').textContent = text;
+}
+
+function connect() {
+  if (ws && ws.readyState <= 1) return;
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws?matchId=${MATCH}&since=${lastSeq}`);
+  ws.onopen = () => { retry = 0; setConn(true, 'Live'); };
+  ws.onmessage = (e) => handle(JSON.parse(e.data));
+  ws.onclose = () => {
+    setConn(false, 'Reconnecting…');
+    const delay = Math.min(10_000, 500 * 2 ** retry);
+    retry += 1;
+    setTimeout(connect, delay); // reconnects with ?since=lastSeq, so missed balls replay
+  };
+}
+
+function handle(m) {
+  switch (m.type) {
+    case 'ball': addBall(m); break;
+    case 'chat': addChat(m.message, true); break;
+    case 'leaderboard': renderLeaderboard(m.leaderboard); break;
+    case 'innings_end':
+    case 'match_end':
+      refreshState().catch(() => {});
+      loadLeaderboard();
+      break;
+    default: break; // 'ready' needs no action
+  }
+}
+
+function renderUser() {
+  const btn = $('#authBtn');
+  btn.textContent = user ? `${user.name} · Log out` : 'Log in';
+}
+
+function openAuth() {
+  $('#authDlg').showModal();
+  $('#email').focus();
+}
+
+async function init() {
+  $('#banner').hidden = true;
+  renderUser();
+  try {
+    const s = await api(BASE);
+    renderScore(s, s.innings);
+    cur = { innings: s.innings, openOver: s.openOver, matchNo: s.matchNo };
+    $('#matchName').textContent = s.name;
+    updatePredictionUI();
+    const { balls } = await api(`${BASE}/balls?since=0`);
+    balls.forEach(addBall);
+    if (!balls.length) $('#feed').innerHTML = '<li class="muted">No deliveries yet. The demo match starts ball by ball.</li>';
+    const { messages } = await api(`${BASE}/chat`);
+    $('#chat').innerHTML = '';
+    if (!messages.length) $('#chat').innerHTML = '<li class="muted">No messages yet.</li>';
+    messages.forEach((m) => addChat(m, true));
+    await loadLeaderboard();
+  } catch (err) {
+    $('#bannerText').textContent = `Could not load the match: ${err.message}. `;
+    $('#banner').hidden = false;
+  }
+  connect();
+}
+
+$('#buckets').addEventListener('click', async (e) => {
+  const bucket = e.target.closest('button')?.dataset.bucket;
+  if (!bucket) return;
+  if (!user) return openAuth();
+  try {
+    await api(`${BASE}/predictions`, { method: 'POST', body: { innings: cur.innings, over: cur.openOver, bucket } });
+    setPredStatus(`Locked in ${bucket} runs for over ${cur.openOver + 1}. Scored after the over.`);
+  } catch (err) {
+    setPredStatus(err.status === 409 ? 'Locked, or you already predicted this over.' : err.message, 'err');
+  }
+});
+
+$('#chatForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!user) return openAuth();
+  const input = $('#chatInput');
+  const text = input.value.trim();
+  if (!text) return;
+  try {
+    await api(`${BASE}/chat`, { method: 'POST', body: { text } });
+    input.value = '';
+    $('#chatErr').textContent = '';
+  } catch (err) {
+    $('#chatErr').textContent = err.status === 429 ? 'Slow down: 5 messages per 10 seconds.'
+      : err.status === 422 ? 'That message was blocked by moderation.'
+      : err.message;
+  }
+});
+
+$('#askForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!user) return openAuth();
+  const q = $('#askInput').value.trim();
+  if (!q) return;
+  $('#answer').textContent = 'Checking the match data…';
+  try {
+    const { answer } = await api(`${BASE}/ask`, { method: 'POST', body: { question: q } });
+    $('#answer').textContent = answer;
+  } catch (err) {
+    $('#answer').textContent = err.message;
+  }
+});
+
+$('#authBtn').addEventListener('click', () => {
+  if (!user) return openAuth();
+  token = null; user = null;
+  localStorage.removeItem('kb_token'); localStorage.removeItem('kb_user');
+  renderUser();
+});
+
+$('#authSwitch').addEventListener('click', () => {
+  authMode = authMode === 'login' ? 'signup' : 'login';
+  const signup = authMode === 'signup';
+  $('#authTitle').textContent = signup ? 'Create account' : 'Log in';
+  $('#authSubmit').textContent = signup ? 'Sign up' : 'Log in';
+  $('#authSwitch').textContent = signup ? 'Have an account?' : 'Need an account?';
+  $('#nameWrap').hidden = !signup;
+  $('#name').required = signup;
+  $('#authErr').textContent = '';
+});
+
+$('#authClose').addEventListener('click', () => $('#authDlg').close());
+
+$('#authForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const body = { email: $('#email').value, password: $('#password').value };
+  if (authMode === 'signup') body.name = $('#name').value;
+  try {
+    const data = await api(`/api/auth/${authMode}`, { method: 'POST', body });
+    token = data.token; user = data.user;
+    localStorage.setItem('kb_token', token);
+    localStorage.setItem('kb_user', JSON.stringify(user));
+    $('#authErr').textContent = '';
+    $('#authDlg').close();
+    renderUser();
+  } catch (err) {
+    $('#authErr').textContent = err.message;
+  }
+});
+
+$('#retry').addEventListener('click', init);
+init();
+</script>
+</body>
+</html>
