@@ -17,17 +17,23 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/matches/')) {
-    e.respondWith(
-      fetch(e.request)
-        .then((res) => {
-          if (res.ok) caches.open(DATA).then((c) => c.put(e.request, res.clone()));
-          return res;
-        })
-        .catch(() => caches.match(e.request).then((cached) => cached || new Response(
+    // Network first. The cache write is awaited inside respondWith so the browser keeps the worker alive until it lands.
+    e.respondWith((async () => {
+      try {
+        const res = await fetch(e.request);
+        if (res.ok) {
+          const cache = await caches.open(DATA);
+          await cache.put(e.request, res.clone());
+        }
+        return res;
+      } catch {
+        const cached = await caches.match(e.request);
+        return cached || new Response(
           JSON.stringify({ error: 'offline', message: 'No saved data yet' }),
           { status: 503, headers: { 'content-type': 'application/json' } }
-        )))
-    );
+        );
+      }
+    })());
     return;
   }
   if (url.pathname.startsWith('/api/')) return; // never cache auth, chat or ask

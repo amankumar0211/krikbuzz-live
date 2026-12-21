@@ -35,7 +35,9 @@ export DATABASE_URL=postgres://postgres:postgres@localhost:5432/krikbuzz
 export REDIS_URL=redis://localhost:6379        # optional; enables several instances
 export TOKEN_SECRET=dev-secret
 npm start                                       # http://localhost:3000
-npm test                                        # 36 tests; set REDIS_URL to include the 2-instance tests
+npm test                                        # 37 tests; set REDIS_URL to include the 2-instance tests
+npm run test:browser                            # 11 checks in headless Chrome (set CHROME_PATH)
+npm run loadtest -- --urls http://localhost:3000 --clients 50 --seconds 30
 ```
 
 Tests use `TEST_DATABASE_URL` (default `postgres://postgres:postgres@localhost:5432/krikbuzz_test`) and truncate that database first.
@@ -111,12 +113,20 @@ WebSocket message types: `ball`, `ready`, `commentary` (an AI line that replaces
 
 ## Test results
 
-Run with `npm test` (Postgres and Redis running):
+Everything below was run in this build environment, with Postgres 16 and Redis 7 running locally.
 
-- **36 tests, all passing**: 15 unit tests for pure logic and 21 integration tests against real Postgres. The 2-instance tests need `REDIS_URL` and are skipped without it.
-- Covered: contract shapes; roles; sequence contiguity; scorecard agreement; replay after reconnect; live delivery within 1 second; prediction locking and scoring; persistence across a restart; chat rate limit and moderation; the Ask guardrail (invented numbers rejected, unsupported questions refused); the commentary guardrail (invented numbers and number words dropped); push subscription; PWA assets; and cross-instance fan-out.
+**Automated tests: `npm test`, 37 of 37 passing.**
+- 15 unit tests for the pure logic: over counting, scoring, the prediction window, innings rules, stats, and the grounding validators.
+- 22 integration tests against real Postgres: the API contract, roles, sequencing, the scorecard, replay after reconnect, the 1-second live check, predictions, persistence across a restart, chat limits and moderation, the Ask and commentary guardrails, PWA assets, and push subscription.
+- 1 Web Push test: a wicket sends a VAPID-signed, encrypted request to a fake HTTPS push service, and a 410 response removes the subscription. The fake service is local, so this does not prove delivery through a real browser push service.
+- 2 multi-instance tests over Redis: fan-out across instances, and exactly-once sequencing under concurrent simulation.
 
-Load test (`scripts/loadtest.js`): 50 WebSocket fans spread across 2 instances sharing one Postgres and one Redis, a ball every 1 second, 30-second run, on one machine.
+**Browser smoke test: `npm run test:browser`, 11 of 11 passing** in headless Chrome at a 390px mobile viewport:
+live connection, feed rendering, a live ball arriving without a reload, a prediction locking in, the leaderboard, posting chat, a grounded Ask answer, service worker registration and control, an offline reload that shows the last scorecard with an offline banner, no horizontal overflow, and labelled controls. No page errors.
+
+The browser test found a real bug: the service worker wrote match data to its cache after the response had been sent, so nothing was stored and the offline scorecard was empty. It is fixed, and the test now checks it.
+
+**Load test (`scripts/loadtest.js`).** 50 WebSocket fans across two instances sharing one Postgres and one Redis, a ball every second, 30 seconds:
 
 | Measure | Result |
 |---|---|
@@ -127,15 +137,20 @@ Load test (`scripts/loadtest.js`): 50 WebSocket fans spread across 2 instances s
 | Latency p50 / p95 / p99 / max | 4 / 9 / 15 / 16 ms |
 | Share delivered within 1 s | 100% |
 
-This is a same-machine run. It shows the fan-out path meets the 1-second target at this scale. It is not a test over a public network or with real phone links.
+The same test, run through the nginx load balancer in front of two instances, passed too: 30 fans, zero missing, duplicate or out-of-order deliveries. That shows WebSocket upgrades work through the proxy.
+
+These are same-machine runs. They show the fan-out path meets the 1-second target at this scale. They are not a test over a public network or with phones on mobile links.
+
+**Config checks.** The nginx config passes `nginx -t`. The compose file parses, with the five expected services and the environment wiring for both app instances.
 
 ## Not verified
 
-- **Public deployment.** I could not deploy to a public URL from the build environment. The 50-client check on a live link is still to do: deploy the stack (or a managed Postgres and Redis plus two instances), then run `node scripts/loadtest.js --urls https://<your-host>`.
-- **Docker image.** Docker isn't available in the build environment, so the Dockerfile and compose file are written but not built. The same Node code runs in the tests.
-- **LLM providers.** The sandbox can't reach Groq or Gemini. The adapter and all its fallbacks are tested with an injected fake model. Real provider calls and their latency are unmeasured.
-- **Push delivery.** Subscription storage is tested. Delivery through a browser push service is not.
-- **Browser behaviour.** The PWA, service worker and voice input are written to spec but haven't been run in a real browser.
+- **Public deployment.** This build environment can't reach public hosting providers, so the 50-client check on a live link is still to do. Deploy the compose stack, or a managed Postgres and Redis plus two instances, then run `npm run loadtest -- --urls https://<your-host>`.
+- **Docker image.** The Docker daemon runs here, but the sandbox can't reach Docker Hub to pull `node:22-alpine`, so the image hasn't been built. The Dockerfile's steps are checked: a production install with `npm ci --omit=dev` works, and `node server.js` starts from the same file layout. The compose file itself hasn't been run.
+- **LLM providers.** There's no route to Groq or Gemini from here. The adapter and every fallback are tested with an injected fake model. Real provider calls, their latency and their output quality are unmeasured.
+- **Push delivery through a real browser push service.** The send path is tested against a local fake endpoint. Whether FCM or Mozilla's service delivers it to a device is unverified.
+- **Voice Ask.** The button only appears where the browser offers speech recognition. Headless Chrome has no microphone, so voice input was not exercised.
+- **Real phones.** The browser tests ran in a mobile-sized Chrome viewport on desktop, not on a device.
 
 ## Known limits
 

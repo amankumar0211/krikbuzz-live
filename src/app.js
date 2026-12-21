@@ -254,6 +254,7 @@ export async function createInstance(input) {
   return {
     server,
     port: server.address().port,
+    push,
     get isLeader() { return sim.isLeader; },
     async close() {
       clearInterval(heartbeat);

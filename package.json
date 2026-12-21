@@ -6,7 +6,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:browser": "node scripts/browser-smoke.js",
+    "loadtest": "node scripts/loadtest.js"
   },
   "engines": {
     "node": ">=18.18"
@@ -17,5 +19,8 @@
     "pg": "^8.23.1",
     "web-push": "^4.0.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }
