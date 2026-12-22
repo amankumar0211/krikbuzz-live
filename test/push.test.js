@@ -35,7 +35,13 @@ test('a wicket sends a signed, encrypted Web Push; a 410 removes the subscriptio
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kbpush-'));
   const keyFile = path.join(dir, 'key.pem');
   const certFile = path.join(dir, 'cert.pem');
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore' });
+  const toWslPath = (file) => execFileSync('wsl.exe', ['-d', 'Ubuntu-24.04', '--', 'wslpath', '-u', file.replaceAll('\\', '/')], { encoding: 'utf8' }).trim();
+  const opensslArgs = ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', process.platform === 'win32' ? toWslPath(keyFile) : keyFile, '-out', process.platform === 'win32' ? toWslPath(certFile) : certFile];
+  if (process.platform === 'win32') {
+    execFileSync('wsl.exe', ['-d', 'Ubuntu-24.04', '--', 'openssl', ...opensslArgs], { stdio: 'ignore' });
+  } else {
+    execFileSync('openssl', opensslArgs, { stdio: 'ignore' });
+  }
   const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   const fake = https.createServer({ key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }, (req, res) => {

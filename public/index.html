@@ -51,8 +51,8 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
 .stack{display:grid;gap:8px}
 .sr{position:absolute;left:-9999px}
-#retry { font-size:22px; font-weight:bold; cursor:pointer; border:none; background:transparent; color:inherit; padding:4px 10px; border-radius:6px; }
-#retry:hover { background:rgba(255,255,255,0.15); }
+#retry { font-size:24px; font-weight:bold; cursor:pointer; border:0; background:none; box-shadow:none; color:inherit; padding:4px 10px; border-radius:0; appearance:none; }
+#retry:hover { background:none; }
 </style>
 </head>
 <body>
@@ -334,9 +334,9 @@ function showOffline(on) {
   $('#banner').classList.toggle('offline', on);
   $('#banner').hidden = !on;
   $('#bannerText').textContent = on
-    ? 'Offline. Showing the last saved scorecard. Live updates resume when you reconnect.'
+    ? 'Offline: showing the latest saved score. Live updates will resume automatically.'
     : '';
-  $('#retry').hidden = on;
+  $('#retry').hidden = !on;
 }
 
 async function init() {
