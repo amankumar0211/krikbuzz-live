@@ -120,8 +120,32 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
 
   app.get('/api/matches/:id/balls', matchGuard, h(async (req, res) => {
     const since = Number(req.query.since ?? 0);
-    if (!Number.isInteger(since) || since < 0) return res.status(400).json({ error: 'since must be a non-negative integer' });
-    res.json({ balls: await db.ballsAfter(since, 5000) });
+
+    if (!Number.isInteger(since) || since < 0) {
+      return res.status(400).json({
+        error: 'since must be a non-negative integer'
+      });
+    }
+
+    const requestedLimit = req.query.limit === undefined
+      ? 500
+      : Number(req.query.limit);
+
+    if (!Number.isInteger(requestedLimit) || requestedLimit < 1) {
+      return res.status(400).json({
+        error: 'limit must be a positive integer'
+      });
+    }
+
+    const limit = Math.min(1000, requestedLimit);
+    const rows = await db.ballsAfter(since, limit + 1);
+    const balls = rows.slice(0, limit);
+
+    res.json({
+      balls,
+      hasMore: rows.length > limit,
+      nextSince: balls.length ? balls[balls.length - 1].seq : since,
+    });
   }));
 
   app.get('/api/matches/:id/summaries', matchGuard, h(async (req, res) => res.json({ summaries: await db.summaries() })));
@@ -153,29 +177,70 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
     res.status(out.status).json(out.body);
   }));
 
-  app.get('/api/matches/:id/chat', matchGuard, h(async (req, res) => res.json({ messages: await db.recentChat(50) })));
+app.get('/api/matches/:id/chat', matchGuard, h(async (req, res) => res.json({ messages: await db.recentChat(50) })));
 
-  app.post('/api/matches/:id/chat', matchGuard, auth, h(async (req, res) => {
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
-    if (!text || text.length > 280) return res.status(400).json({ error: 'text must be 1-280 characters' });
-    const now = Date.now();
-    // Rate limit: counted in Postgres, so it holds across instances. Blocked attempts count too.
-    const recent = await db.countAttempts(req.user.id, now - RATE.windowMs);
-    await db.recordAttempt(req.user.id, now);
-    if (recent >= RATE.max) {
-      res.setHeader('Retry-After', Math.ceil(RATE.windowMs / 1000));
-      return res.status(429).json({ error: 'rate_limited', message: '5 messages per 10 seconds' });
-    }
-    // Moderation: LLM verdict when available, and the blocklist always applies.
-    const verdict = await llm.moderate(text);
-    if (verdict === true || blocklistHit(text)) {
-      return res.status(422).json({ error: 'blocked', message: 'Message blocked by moderation.' });
-    }
-    const message = { id: crypto.randomUUID(), user: { id: req.user.id, name: req.user.name }, text, ts: now };
-    await db.insertChat(message);
-    bus.publish({ type: 'chat', message });
-    res.status(201).json({ message });
-  }));
+
+app.post('/api/matches/:id/chat', matchGuard, auth, h(async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+
+  if (!text || text.length > 280) {
+    return res.status(400).json({ error: 'text must be 1-280 characters' });
+  }
+
+  const now = Date.now();
+
+  // Atomically check and record attempts for this user.
+  const allowed = await db.tx(async (c) => {
+    await c.query(
+      'select pg_advisory_xact_lock(hashtext($1))',
+      [`chat:${req.user.id}`]
+    );
+
+    const result = await c.query(
+      'select count(*)::int as n from chat_attempts where user_id=$1 and ts > $2',
+      [req.user.id, now - RATE.windowMs]
+    );
+
+    await c.query(
+      'insert into chat_attempts (user_id, ts) values ($1,$2)',
+      [req.user.id, now]
+    );
+
+    return result.rows[0].n < RATE.max;
+  });
+
+  if (!allowed) {
+    res.setHeader('Retry-After', Math.ceil(RATE.windowMs / 1000));
+
+    return res.status(429).json({
+      error: 'rate_limited',
+      message: '5 messages per 10 seconds'
+    });
+  }
+
+  // Moderation: LLM verdict when available, and the blocklist always applies.
+  const verdict = await llm.moderate(text);
+
+  if (verdict === true || blocklistHit(text)) {
+    return res.status(422).json({
+      error: 'blocked',
+      message: 'Message blocked by moderation.'
+    });
+  }
+
+  const message = {
+    id: crypto.randomUUID(),
+    user: { id: req.user.id, name: req.user.name },
+    text,
+    ts: now
+  };
+
+  await db.insertChat(message);
+  bus.publish({ type: 'chat', message });
+
+  res.status(201).json({ message });
+}));
+
 
   app.post('/api/matches/:id/ask', matchGuard, auth, h(async (req, res) => {
     const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 300) : '';

@@ -5,8 +5,8 @@
   "type": "module",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test",
+    "start": "node --env-file=.env server.js",
+    "test": "node --test --test-concurrency=1",
     "test:browser": "node scripts/browser-smoke.js",
     "loadtest": "node scripts/loadtest.js"
   },
@@ -14,7 +14,7 @@
     "node": ">=18.18"
   },
   "dependencies": {
-    "express": "^4.21.2",
+    "express": "^4.22.3",
     "ioredis": "^6.2.0",
     "pg": "^8.23.1",
     "web-push": "^4.0.0",

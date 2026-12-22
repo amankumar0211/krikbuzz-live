@@ -124,20 +124,125 @@ test('intent routing is deterministic and returns null for unknown questions', (
   assert.equal(matchIntent('what is the weather in Patna'), null);
 });
 
-test('grounding: answers with a number or name outside the facts are rejected', () => {
-  const facts = { intent: 'top_scorer', names: ['Arjun Mehta'], runs: 34, balls: 25 };
-  assert.equal(validateAnswer('Arjun Mehta leads with 34 runs off 25 balls.', facts), true);
-  assert.equal(validateAnswer('Arjun Mehta leads with 40 runs.', facts), false, 'invented number');
-  assert.equal(validateAnswer('Rohan Sethi leads with 34 runs.', facts), false, 'wrong name');
+
+test('grounding: answers must preserve factual numbers and their order', () => {
+  const facts = {
+    intent: 'top_scorer',
+    names: ['Arjun Mehta'],
+    runs: 34,
+    balls: 25,
+  };
+
+  assert.equal(
+    validateAnswer('Arjun Mehta leads with 34 runs off 25 balls.', facts),
+    true
+  );
+
+  assert.equal(
+    validateAnswer('Arjun Mehta leads with 40 runs.', facts),
+    false,
+    'invented number'
+  );
+
+  assert.equal(
+    validateAnswer('Rohan Sethi leads with 34 runs.', facts),
+    false,
+    'wrong name'
+  );
+
+  assert.equal(
+    validateAnswer(
+      'Arjun Mehta leads with 25 runs off 34 balls.',
+      facts,
+      'Arjun Mehta leads with 34 runs off 25 balls.'
+    ),
+    false,
+    'reversed number sequence'
+  );
+
+  assert.equal(
+    validateAnswer(
+      'Arjun Mehta leads with 34 runs off 25 balls.',
+      facts,
+      'Arjun Mehta leads with 34 runs off 25 balls.'
+    ),
+    true
+  );
+
   assert.equal(validateAnswer('', facts), false);
 });
 
-test('grounding: commentary must use only the ball facts and at most 20 words', () => {
-  const facts = { batter: BATTERS[0], bowler: 'Vikram Rao', runs: 4, score: '40/1', overs: '3.2', names: [BATTERS[0], 'Vikram Rao'] };
-  assert.equal(validateCommentary('Vikram Rao strays down leg and Arjun Mehta punishes it past the fence.', facts), true);
-  assert.equal(validateCommentary('Ninety-nine runs scored off this one!', facts), false, 'number word not in facts');
-  assert.equal(validateCommentary('Vikram Rao strays down leg and Arjun Mehta punishes it for four.', facts), false, 'number word four not in facts');
-  assert.equal(validateCommentary('A huge six for 9 runs!', facts), false, 'number not in facts');
-  assert.equal(validateCommentary('Rohan Sethi gets a boundary.', facts), false, 'name not in facts');
-  assert.equal(validateCommentary('word '.repeat(25), facts), false, 'too long');
+test('grounding: commentary must match the actual ball facts', () => {
+  const facts = {
+    batter: 'Arjun Mehta',
+    bowler: 'Vikram Rao',
+    runs: 4,
+    score: '40/1',
+    overs: '3.2',
+    wicket: null,
+    extra: null,
+    names: ['Arjun Mehta', 'Vikram Rao'],
+  };
+
+  assert.equal(
+    validateCommentary(
+      'Vikram Rao strays down leg and Arjun Mehta punishes it past the fence.',
+      facts
+    ),
+    true
+  );
+
+  assert.equal(
+    validateCommentary('Ninety-nine runs scored off this one!', facts),
+    false
+  );
+
+  assert.equal(
+    validateCommentary('Vikram Rao strays down leg and Arjun Mehta punishes it for four.', facts),
+    false
+  );
+
+  assert.equal(
+    validateCommentary('A huge six for 9 runs!', facts),
+    false
+  );
+
+  assert.equal(
+    validateCommentary('Rohan Sethi gets a boundary.', facts),
+    false
+  );
+
+  assert.equal(
+    validateCommentary('Arjun Mehta is caught!', facts),
+    false,
+    'cannot claim a dismissal when no wicket happened'
+  );
+
+  assert.equal(
+    validateCommentary('Arjun Mehta scores a dot ball.', facts),
+    false,
+    'cannot call a four-run delivery a dot ball'
+  );
+
+  assert.equal(
+    validateCommentary('word '.repeat(25), facts),
+    false
+  );
+
+  const wicketFacts = {
+    ...facts,
+    runs: 0,
+    wicket: 'caught',
+  };
+
+  assert.equal(
+    validateCommentary('Arjun Mehta is caught!', wicketFacts),
+    true
+  );
+
+  assert.equal(
+    validateCommentary('Arjun Mehta is bowled!', wicketFacts),
+    false,
+    'wrong dismissal type'
+  );
 });

@@ -51,6 +51,8 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
 .stack{display:grid;gap:8px}
 .sr{position:absolute;left:-9999px}
+#retry { font-size:22px; font-weight:bold; cursor:pointer; border:none; background:transparent; color:inherit; padding:4px 10px; border-radius:6px; }
+#retry:hover { background:rgba(255,255,255,0.15); }
 </style>
 </head>
 <body>
@@ -61,7 +63,7 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
 
 <div id="banner" class="banner" role="alert" hidden>
   <span id="bannerText"></span>
-  <button id="retry" type="button">Retry</button>
+  <button id="retry" type="button" aria-label="Refresh" title="Refresh">&#8635;</button>
 </div>
 
 <main>
@@ -133,7 +135,7 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
     <input id="password" name="password" type="password" required minlength="8" autocomplete="current-password">
     <div id="nameWrap" hidden>
       <label for="name">Display name</label>
-      <input id="name" name="name" maxlength="40" autocomplete="nickname">
+      <input id="name" name="name" maxlength="40" autocomplete="name">
     </div>
     <p id="authErr" class="err" role="status"></p>
     <div class="row">
@@ -311,6 +313,23 @@ function openAuth() {
   $('#email').focus();
 }
 
+async function fetchBallsSince(seq = 0) {
+  let since = seq;
+  const all = [];
+
+  while (true) {
+    const body = await api(`${BASE}/balls?since=${since}&limit=500`);
+
+    all.push(...body.balls);
+
+    if (!body.hasMore) break;
+
+    since = body.nextSince;
+  }
+
+  return all;
+}
+
 function showOffline(on) {
   $('#banner').classList.toggle('offline', on);
   $('#banner').hidden = !on;
@@ -328,7 +347,7 @@ async function init() {
     cur = { innings: s.innings, openOver: s.openOver, matchNo: s.matchNo };
     $('#matchName').textContent = s.name;
     updatePredictionUI();
-    const { balls } = await api(`${BASE}/balls?since=0`);
+    const balls = await fetchBallsSince(0);
     balls.forEach(addBall);
     if (!balls.length) $('#feed').innerHTML = '<li class="muted">No deliveries yet. The demo match starts ball by ball.</li>';
     const { messages } = await api(`${BASE}/chat`);

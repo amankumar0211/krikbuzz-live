@@ -184,6 +184,10 @@ const numbersIn = (t) => t.match(/\d+(?:\.\d+)?/g) ?? [];
 // Number words ("ninety-nine") are numbers too, so they must be grounded like digits.
 const NUMBER_WORD_RE = /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b/gi;
 const numberWordsIn = (t) => (t.match(NUMBER_WORD_RE) ?? []).map((w) => w.toLowerCase());
+const NUM_TOKEN_RE = /\d+(?:\.\d+)?|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b/gi;
+
+const numberSequence = (text) =>
+  (text.match(NUM_TOKEN_RE) ?? []).map((value) => value.toLowerCase());
 const rosterIn = (t) => ROSTER.filter((n) => t.includes(n));
 
 function numbersAllowed(text, facts) {
@@ -194,17 +198,55 @@ function numbersAllowed(text, facts) {
   return numberWordsIn(text).every((w) => words.has(w));
 }
 
-export function validateAnswer(text, facts) {
+export function validateAnswer(text, facts, plain) {
   if (typeof text !== 'string' || !text.trim() || text.length > 400) return false;
+
   if (!numbersAllowed(text, facts)) return false;
+
+  if (plain !== undefined) {
+    const expected = numberSequence(plain);
+    const actual = numberSequence(text);
+
+    if (
+      expected.length !== actual.length ||
+      expected.some((value, index) => value !== actual[index])
+    ) {
+      return false;
+    }
+  }
+
   const names = new Set(facts.names ?? []);
-  return rosterIn(text).every((n) => names.has(n));
+  return rosterIn(text).every((name) => names.has(name));
 }
 
 export function validateCommentary(text, facts) {
   if (typeof text !== 'string' || !text.trim() || text.length > 160) return false;
+
   if (text.trim().split(/\s+/).length > 20) return false;
+
   if (!numbersAllowed(text, facts)) return false;
+
   const allowed = new Set([facts.batter, facts.bowler]);
-  return rosterIn(text).every((n) => allowed.has(n));
+
+  if (!rosterIn(text).every((n) => allowed.has(n))) return false;
+
+  const lower = text.toLowerCase();
+
+  // Reject dismissal claims that do not match the actual wicket.
+  for (const kind of DISMISSALS) {
+    if (new RegExp(`\\b${kind}\\b`).test(lower) && facts.wicket !== kind) {
+      return false;
+    }
+  }
+
+  // "Out" should only be used when a wicket actually happened.
+  if (/\bout\b/.test(lower) && !facts.wicket) return false;
+
+  // A dot ball must have no runs, wicket, or extra.
+  if (/\bdot\b/.test(lower) &&
+      (facts.runs !== 0 || facts.wicket || facts.extra)) {
+    return false;
+  }
+
+  return true;
 }

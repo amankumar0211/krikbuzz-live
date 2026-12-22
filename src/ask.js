@@ -71,7 +71,7 @@ export async function answerQuestion({ db, state, question }) {
 
   if (!facts.none && llm.configured()) {
     const phrased = await llm.phrase(question, facts);
-    if (validateAnswer(phrased, facts)) return { answer: phrased, source: 'llm', intent };
+    if (validateAnswer(phrased, facts, plain)) return { answer: phrased, source: 'llm', intent };
   }
   return { answer: plain, source: 'data', intent };
 }

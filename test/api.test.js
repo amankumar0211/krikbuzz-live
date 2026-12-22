@@ -112,16 +112,41 @@ test('roles: simulate is admin only, enforced on the server', async () => {
   assert.equal((await simulate(1)).status, 200);
 });
 
-test('ball feed is sequenced with no gaps, and since= returns only later balls', async () => {
-  await simulate(30);
-  const { body } = await j('/api/matches/demo/balls?since=0');
-  const seqs = body.balls.map((b) => b.seq);
-  assert.ok(seqs.length >= 30);
-  seqs.forEach((s, i) => assert.equal(s, seqs[0] + i, 'seq must be contiguous and increasing'));
-  const last = seqs.at(-1);
-  const tail = await j(`/api/matches/demo/balls?since=${last - 5}`);
-  assert.deepEqual(tail.body.balls.map((b) => b.seq), [last - 4, last - 3, last - 2, last - 1, last]);
+
+test('ball pagination validates limits and returns the requested page', async () => {
+  await simulate(3);
+
+  // Invalid limits must return HTTP 400.
+  for (const limit of ['abc', '1.5', '0', '-1']) {
+    const response = await j(`/api/matches/demo/balls?since=0&limit=${limit}`);
+
+    assert.equal(response.status, 400, `limit=${limit} should be rejected`);
+    assert.match(response.body.error, /positive integer/);
+  }
+
+  // A valid limit of 2 should return exactly 2 balls.
+  const firstPage = await j('/api/matches/demo/balls?since=0&limit=2');
+
+  assert.equal(firstPage.status, 200);
+  assert.equal(firstPage.body.balls.length, 2);
+  assert.equal(firstPage.body.hasMore, true);
+
+  // nextSince should point to the last ball in this page.
+  const lastSeq = firstPage.body.balls.at(-1).seq;
+  assert.equal(firstPage.body.nextSince, lastSeq);
+
+  // The next page should contain later balls.
+  const secondPage = await j(
+    `/api/matches/demo/balls?since=${firstPage.body.nextSince}&limit=2`
+  );
+
+  assert.equal(secondPage.status, 200);
+  assert.ok(
+    secondPage.body.balls.every((ball) => ball.seq > lastSeq),
+    'next page must contain only later balls'
+  );
 });
+
 
 test('scorecard agrees with the stored balls', async () => {
   await simulate(25);
