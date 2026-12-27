@@ -78,6 +78,9 @@ export const rowToBall = (r) => ({
   runs: r.runs,
   extra: r.extra,
   total: r.total,
+  extras: r.total - r.runs,
+  type: 'ball',
+  ballInOver: r.ball_no,
   wicket: r.wicket_kind ? { batter: r.wicket_batter, kind: r.wicket_kind } : null,
   score: r.score,
   openOver: r.open_over,
@@ -198,6 +201,14 @@ export function createDb(pool) {
       return r.rows.map(rowToBall);
     },
 
+    async ballsForMatchNoAfter(matchNo, since, limit = 500) {
+      const r = await q(
+        'select * from balls where match_id=$1 and match_no=$2 and seq > $3 order by seq limit $4',
+        [MATCH_ID, matchNo, since, limit]
+      );
+      return r.rows.map(rowToBall);
+    },
+
     async ballsForMatchNo(matchNo) {
       const r = await q('select * from balls where match_id=$1 and match_no=$2 order by seq', [MATCH_ID, matchNo]);
       return r.rows.map(rowToBall);
@@ -222,6 +233,16 @@ export function createDb(pool) {
     async createUser(u) {
       await q('insert into users (id, email, name, role, password_hash) values ($1,$2,$3,$4,$5)',
         [u.id, u.email, u.name, u.role, u.passwordHash]);
+    },
+
+    async ensureAdmin(u) {
+      await q(
+        `insert into users (id, email, name, role, password_hash)
+         values ($1,$2,$3,'admin',$4)
+         on conflict (email) do update
+         set name=excluded.name, role='admin', password_hash=excluded.password_hash`,
+        [u.id, u.email, u.name, u.passwordHash]
+      );
     },
     async userByEmail(email) {
       const r = await q('select * from users where email=$1', [email]);

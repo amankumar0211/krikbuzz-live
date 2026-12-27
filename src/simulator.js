@@ -52,13 +52,13 @@ export function createSimulator({ pool, db, bus, push, log = console.error, rnd 
 
     // Everything below runs after commit, so no client ever sees a ball that was not stored.
     const { ball, overEnded, inningsEnded, summary, finishedMatch, st } = result;
-    bus.publish({ type: 'ball', ...ball, commentarySource: 'template' });
+    await bus.publish({ type: 'ball', ...ball, commentarySource: 'template' });
     if (overEnded) {
-      bus.publish({ type: 'leaderboard', leaderboard: await db.leaderboard(st.matchNo) });
+      await bus.publish({ type: 'leaderboard', leaderboard: await db.leaderboard(st.matchNo) });
     }
     if (inningsEnded) {
-      bus.publish({ type: 'innings_end', innings: st.innings, matchNo: st.matchNo, highlights: summary });
-      if (finishedMatch) bus.publish({ type: 'match_end', matchNo: finishedMatch });
+      await bus.publish({ type: 'innings_end', innings: st.innings, matchNo: st.matchNo, highlights: summary });
+      if (finishedMatch) await bus.publish({ type: 'match_end', matchNo: finishedMatch });
     }
     if (ball.wicket) push.notifyWicket(ball).catch(log);
     enhanceCommentary(ball).catch(log); // never awaited: the feed does not wait for the model
@@ -79,7 +79,7 @@ export function createSimulator({ pool, db, bus, push, log = console.error, rnd 
     if (!validateCommentary(text, { ...facts, names: [ball.batter, ball.bowler] })) return;
     await pool.query('update balls set commentary=$2, commentary_source=$3 where match_id=$1 and seq=$4',
       [MATCH_ID, text, 'llm', ball.seq]);
-    bus.publish({ type: 'commentary', seq: ball.seq, text, source: 'llm' });
+    await bus.publish({ type: 'commentary', seq: ball.seq, text, source: 'llm' });
   }
 
   async function elect() {

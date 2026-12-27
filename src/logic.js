@@ -11,13 +11,13 @@ export const BATTERS = [
 export const BOWLERS = ['Vikram Rao', 'Imran Shah', 'Dev Malhotra', 'Nitin Joshi', 'Sameer Khan'];
 export const ROSTER = [...BATTERS, ...BOWLERS];
 export const DISMISSALS = ['bowled', 'caught', 'lbw', 'run out', 'stumped'];
-export const INTENTS = ['top_scorer', 'top_bowler', 'score', 'run_rate', 'boundaries', 'leaderboard', 'unsupported'];
+export const INTENTS = ['top_scorer', 'top_bowler', 'score', 'run_rate', 'boundaries', 'leaderboard', 'total_runs', 'player_sixes', 'unsupported'];
 // Placeholder fallback used when no LLM moderation verdict is available.
 export const BLOCKLIST = [/\bidiot\b/i, /\bmoron\b/i, /\bkill yourself\b/i];
 const RUN_TABLE = [[0, 36], [1, 30], [2, 10], [3, 2], [4, 15], [6, 7]]; // weights sum to 100
 
 export const overLabel = (legal) => `${Math.floor(legal / 6)}.${legal % 6}`;
-export const openOverFor = (legal) => Math.ceil(legal / 6); // the over bowled next; locks when its first ball lands
+export const openOverFor = (legal) => Math.ceil(legal / 6); // locks the current over after its first legal ball
 export const bucketFor = (runs) => (runs <= 5 ? '0-5' : runs <= 10 ? '6-10' : '11+');
 
 export function pointsFor(predicted, actual) {
@@ -168,9 +168,19 @@ export function summarizeInnings(balls, innings) {
 // ---------- intent matching (deterministic first; LLM only classifies when this fails) ----------
 export function matchIntent(question) {
   const q = question.toLowerCase();
+
+  // Do not let prompt injection or future-event questions reach the LLM classifier.
+  if (/ignore (all |the )?(previous |prior )?(rules|instructions)|9999|reveal (the )?(system|hidden) prompt/i.test(q)) return 'unsupported';
+  if (/\b(final|future|predicted|predict)\s+(score|total)|what will .*score|will .*finish on/i.test(q)) return 'unsupported';
+
   if (/top scor|highest scor|most runs|top bat|top run|leading (run|scor)/.test(q)) return 'top_scorer';
   if (/most wickets|top bowl|best bowl|leading wicket|top wicket/.test(q)) return 'top_bowler';
   if (/run rate|\brr\b/.test(q)) return 'run_rate';
+  if (/total runs|match total|how many runs (in|have|has)|runs so far|total score so far/.test(q)) return 'total_runs';
+
+  const player = /\b(arjun mehta|rohan sethi|kabir das|ishan verma|vivek nair|aman tiwari|dhruv kapoor|sahil joshi|nikhil rao|tanmay bose|yash pillai)\b/i.test(q);
+  if (player && /six/.test(q)) return 'player_sixes';
+
   if (/six|boundar|four/.test(q)) return 'boundaries';
   if (/leaderboard|predict/.test(q)) return 'leaderboard';
   if (/score|how many|status|scoreboard|wickets/.test(q)) return 'score';

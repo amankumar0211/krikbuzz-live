@@ -12,6 +12,8 @@ export function configFromEnv(env = process.env) {
     redisChannel: env.REDIS_CHANNEL || 'krikbuzz:match',
     secret: env.TOKEN_SECRET,
     adminEmails: (env.ADMIN_EMAILS || 'admin@krikbuzz.dev').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
+    adminEmail: env.ADMIN_EMAIL || undefined,
+    adminPassword: env.ADMIN_PASSWORD || undefined,
     vapidPublic: env.VAPID_PUBLIC_KEY,
     vapidPrivate: env.VAPID_PRIVATE_KEY,
     vapidSubject: env.VAPID_SUBJECT || 'mailto:admin@krikbuzz.dev',

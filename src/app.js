@@ -128,7 +128,7 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
     }
 
     const requestedLimit = req.query.limit === undefined
-      ? 500
+      ? 100000
       : Number(req.query.limit);
 
     if (!Number.isInteger(requestedLimit) || requestedLimit < 1) {
@@ -137,8 +137,9 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
       });
     }
 
-    const limit = Math.min(1000, requestedLimit);
-    const rows = await db.ballsAfter(since, limit + 1);
+    const limit = Math.min(100000, requestedLimit);
+    const state = await db.getState();
+    const rows = await db.ballsForMatchNoAfter(state.matchNo, since, limit + 1);
     const balls = rows.slice(0, limit);
 
     res.json({
@@ -289,6 +290,20 @@ export async function createInstance(input) {
   const pool = createPool(cfg.databaseUrl);
   await migrate(pool);
   const db = createDb(pool);
+
+  if (cfg.adminEmail && cfg.adminPassword) {
+    if (cfg.adminPassword.length < 12) {
+      throw new Error('ADMIN_PASSWORD must be at least 12 characters');
+    }
+    const email = cfg.adminEmail.toLowerCase();
+    await db.ensureAdmin({
+      id: crypto.randomUUID(),
+      email,
+      name: 'Krikbuzz Admin',
+      passwordHash: hashPassword(cfg.adminPassword),
+    });
+  }
+
   const hub = createHub({ db, log: cfg.log });
   const bus = await createBus({ url: cfg.redisUrl, channel: cfg.redisChannel, onMessage: (m) => hub.deliver(m) });
   const push = createPush({ db, cfg, log: cfg.log });
