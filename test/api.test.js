@@ -12,7 +12,10 @@ const REDIS = process.env.REDIS_URL;
 const boot = (extra = {}) => createInstance({
   port: 0, tickMs: 3_600_000, databaseUrl: DB, secret: 'test-secret',
   redisChannel: 'krikbuzz:test',
-  adminEmails: ['admin@krikbuzz.dev'], log: () => {}, ...extra,
+  adminEmails: ['admin@krikbuzz.dev'],
+  adminEmail: 'admin@krikbuzz.dev',
+  adminPassword: 'test-admin-password',
+  log: () => {}, ...extra,
 });
 
 let inst;
@@ -81,7 +84,9 @@ before(async () => {
   inst = await boot();
   base = `http://localhost:${inst.port}`;
   wsBase = `ws://localhost:${inst.port}`;
-  adminToken = (await signup('admin@krikbuzz.dev', 'Admin')).body.token;
+  const adminLogin = await j('/api/auth/login', { method: 'POST', body: { email: 'admin@krikbuzz.dev', password: 'test-admin-password' } });
+  assert.equal(adminLogin.status, 200, 'seeded admin must be able to log in');
+  adminToken = adminLogin.body.token;
 });
 
 after(async () => {

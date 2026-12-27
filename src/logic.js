@@ -176,7 +176,7 @@ export function matchIntent(question) {
   if (/top scor|highest scor|most runs|top bat|top run|leading (run|scor)/.test(q)) return 'top_scorer';
   if (/most wickets|top bowl|best bowl|leading wicket|top wicket/.test(q)) return 'top_bowler';
   if (/run rate|\brr\b/.test(q)) return 'run_rate';
-  if (/total runs|match total|how many runs (in|have|has)|runs so far|total score so far/.test(q)) return 'total_runs';
+  if (/\btotal\b.*\bruns?\b|\bruns?\b.*\btotal\b|how many .*runs?|runs? so far|match total|total score so far/.test(q)) return 'total_runs';
 
   const player = /\b(arjun mehta|rohan sethi|kabir das|ishan verma|vivek nair|aman tiwari|dhruv kapoor|sahil joshi|nikhil rao|tanmay bose|yash pillai)\b/i.test(q);
   if (player && /six/.test(q)) return 'player_sixes';

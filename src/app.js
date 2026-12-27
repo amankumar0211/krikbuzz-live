@@ -83,7 +83,7 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
     const key = email.toLowerCase();
     const user = {
       id: crypto.randomUUID(), email: key, name: name.trim(),
-      role: cfg.adminEmails.includes(key) ? 'admin' : 'fan', passwordHash: hashPassword(password),
+      role: 'fan', passwordHash: hashPassword(password),
     };
     try {
       await db.createUser(user);
@@ -116,6 +116,12 @@ function buildApp({ db, bus, sim, push, tokens, cfg }) {
   app.get('/api/matches/:id', matchGuard, h(async (req, res) => {
     const st = await db.getState();
     res.json(matchView(st, st.lastSeq));
+  }));
+
+  app.get('/api/matches/:id/scoreboard', matchGuard, h(async (req, res) => {
+    const st = await db.getState();
+    const scoreboard = matchView(st, st.lastSeq);
+    res.json({ ...scoreboard, scoreboard });
   }));
 
   app.get('/api/matches/:id/balls', matchGuard, h(async (req, res) => {
@@ -292,8 +298,8 @@ export async function createInstance(input) {
   const db = createDb(pool);
 
   if (cfg.adminEmail && cfg.adminPassword) {
-    if (cfg.adminPassword.length < 12) {
-      throw new Error('ADMIN_PASSWORD must be at least 12 characters');
+    if (cfg.adminPassword.length < 8) {
+      throw new Error('ADMIN_PASSWORD must be at least 8 characters');
     }
     const email = cfg.adminEmail.toLowerCase();
     await db.ensureAdmin({

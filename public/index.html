@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0e1117">
 <link rel="manifest" href="/manifest.json">
@@ -83,8 +83,8 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
     <h2 id="predH">Predict the next over</h2>
     <div id="overLabel" class="meta">Waiting for the match…</div>
     <div class="buckets" id="buckets" role="group" aria-label="Runs in the next over">
-      <button type="button" data-bucket="0-5" disabled>0–5 runs</button>
-      <button type="button" data-bucket="6-10" disabled>6–10 runs</button>
+      <button type="button" data-bucket="0-5" disabled>0&ndash;5 runs</button>
+      <button type="button" data-bucket="6-10" disabled>6&ndash;10 runs</button>
       <button type="button" data-bucket="11+" disabled>11+ runs</button>
     </div>
     <p id="predStatus" class="ok" aria-live="polite"></p>
@@ -115,11 +115,11 @@ dialog label{display:block;margin:10px 0 4px;color:var(--muted)}
   </section>
 
   <section class="card wide" aria-labelledby="askH">
-    <h2 id="askH">Ask the match</h2>
+    <h2 id="askH">AI Match Assistant — Ask the match</h2>
     <form id="askForm" class="row">
       <label class="sr" for="askInput">Your question</label>
       <input id="askInput" maxlength="300" placeholder="e.g. who is the top scorer?" autocomplete="off">
-      <button id="micBtn" type="button" aria-label="Ask by voice" hidden>🎤</button>
+      <button id="micBtn" type="button" aria-label="Ask by voice" hidden>ðŸŽ¤</button>
       <button class="primary" type="submit">Ask</button>
     </form>
     <p id="answer" class="muted" aria-live="polite" style="margin:10px 0 0">Answers come only from this match's stored data.</p>
@@ -166,7 +166,16 @@ async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.message || data.error || `Request failed (${res.status})`);
+    if (res.status === 401 && !path.includes('/api/auth/')) {
+      token = null;
+      user = null;
+      localStorage.removeItem('kb_token');
+      localStorage.removeItem('kb_user');
+      renderUser();
+    }
+    const err = new Error(res.status === 401 && !path.includes('/api/auth/')
+      ? 'Session expired. Please log in again.'
+      : (data.message || data.error || `Request failed (${res.status})`));
     err.status = res.status;
     throw err;
   }
@@ -175,8 +184,8 @@ async function api(path, { method = 'GET', body } = {}) {
 
 function renderScore(sc, innings) {
   $('#score').textContent = `${sc.runs}/${sc.wickets}`;
-  $('#overs').textContent = `Overs ${sc.overs}${sc.target ? ` · Target ${sc.target}` : ''}`;
-  $('#rr').textContent = `Run rate ${Number(sc.runRate).toFixed(2)} · Innings ${innings}`;
+  $('#overs').textContent = `Overs ${sc.overs}${sc.target ? ` \u00B7 Target ${sc.target}` : ''}`;
+  $('#rr').textContent = `Run rate ${Number(sc.runRate).toFixed(2)} \u00B7 Innings ${innings}`;
 }
 
 function updatePredictionUI() {
@@ -305,7 +314,7 @@ async function refreshState() {
 }
 
 function renderUser() {
-  $('#authBtn').textContent = user ? `${user.name} · Log out` : 'Log in';
+  $('#authBtn').textContent = user ? `${user.name} \u00B7 Log out` : 'Log in';
 }
 
 function openAuth() {
@@ -419,22 +428,44 @@ $('#alertsBtn').addEventListener('click', async () => {
 // ---------- voice Ask (browser speech recognition, where supported) ----------
 (function setupVoice() {
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Rec) return;
   const mic = $('#micBtn');
   mic.hidden = false;
+
+  if (!Rec) {
+    mic.addEventListener('click', () => {
+      $('#answer').textContent = 'Voice recognition is unsupported in this browser. Please type your question.';
+    });
+    return;
+  }
+
   mic.addEventListener('click', () => {
     if (!user) return openAuth();
     const rec = new Rec();
     rec.lang = 'en-IN';
     rec.interimResults = false;
-    mic.setAttribute('aria-pressed', 'true');
+    rec.onstart = () => {
+      mic.setAttribute('aria-pressed', 'true');
+      $('#answer').textContent = 'Listening... Speak your question.';
+    };
     rec.onresult = (e) => {
       $('#askInput').value = e.results[0][0].transcript;
       $('#askForm').requestSubmit();
     };
     rec.onend = () => mic.setAttribute('aria-pressed', 'false');
-    rec.onerror = () => { $('#answer').textContent = 'Voice input did not work. Type your question instead.'; };
-    rec.start();
+    rec.onerror = (e) => {
+      mic.setAttribute('aria-pressed', 'false');
+      $('#answer').textContent = ({
+        'not-allowed': 'Microphone permission denied. Allow microphone access.',
+        'no-speech': 'No speech detected. Try again.',
+        'audio-capture': 'No working microphone detected.',
+        'network': 'Voice recognition network error. Check internet.'
+      })[e.error] || `Voice input failed: ${e.error}`;
+    };
+    try { rec.start(); }
+    catch (e) {
+      mic.setAttribute('aria-pressed', 'false');
+      $('#answer').textContent = `Could not start microphone: ${e.message}`;
+    }
   });
 })();
 
