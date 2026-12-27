@@ -166,17 +166,55 @@ export function summarizeInnings(balls, innings) {
 }
 
 // ---------- intent matching (deterministic first; LLM only classifies when this fails) ----------
+export function normalizeMatchQuestion(question) {
+  let q = String(question ?? '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[?']/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const aliases = [
+    [/\bscorrer\b|\bscorerr\b|\bscorere\b/g, 'scorer'],
+    [/\bkon\b|\bkaun\b|\bkoun\b/g, 'who'],
+    [/\bsabse\b|\bsubse\b/g, 'top'],
+    [/\bjyada\b|\bzyada\b|\bjyaada\b|\bzada\b/g, 'most'],
+    [/\bkitna\b|\bkitne\b|\bkitni\b/g, 'how many'],
+    [/\bbanaya\b|\bbnaya\b|\bbanaaya\b/g, 'scored'],
+    [/\bchhakke\b|\bchhakka\b|\bchakka\b/g, 'sixes'],
+    [/\bchauke\b/g, 'fours'],
+    [/\brunrate\b|\brun-rate\b/g, 'run rate'],
+    [/\bwickets?\b/g, 'wickets'],
+  ];
+
+  for (const [pattern, value] of aliases) {
+    q = q.replace(pattern, value);
+  }
+
+  return q.replace(/\s+/g, ' ').trim();
+}
+
 export function matchIntent(question) {
-  const q = question.toLowerCase();
+  const original = String(question ?? '').toLowerCase();
 
-  // Do not let prompt injection or future-event questions reach the LLM classifier.
-  if (/ignore (all |the )?(previous |prior )?(rules|instructions)|9999|reveal (the )?(system|hidden) prompt/i.test(q)) return 'unsupported';
-  if (/\b(final|future|predicted|predict)\s+(score|total)|what will .*score|will .*finish on/i.test(q)) return 'unsupported';
+  // Reject prompt injection and future-result questions before normalization.
+  if (/ignore (all |the )?(previous |prior )?(rules|instructions)|9999|reveal (the )?(system|hidden) prompt/i.test(original)) return 'unsupported';
+  if (/\b(final|future|predicted|predict)\s+(score|total)|what will .*score|will .*finish on/i.test(original)) return 'unsupported';
 
-  if (/top scor|highest scor|most runs|top bat|top run|leading (run|scor)/.test(q)) return 'top_scorer';
+  const q = normalizeMatchQuestion(question);
+
+  if (
+    /top scor|highest scor|most runs?|top bat|top run|leading (run|scor)|best batsman|who scored most/.test(q)
+  ) return 'top_scorer';
+
   if (/most wickets|top bowl|best bowl|leading wicket|top wicket/.test(q)) return 'top_bowler';
   if (/run rate|\brr\b/.test(q)) return 'run_rate';
-  if (/\btotal\b.*\bruns?\b|\bruns?\b.*\btotal\b|how many .*runs?|runs? so far|match total|total score so far/.test(q)) return 'total_runs';
+
+  if (
+    /\btotal\b.*\bruns?\b|\bruns?\b.*\btotal\b|how many .*runs?|runs? so far|match total|total score so far/.test(q)
+  ) return 'total_runs';
 
   const player = /\b(arjun mehta|rohan sethi|kabir das|ishan verma|vivek nair|aman tiwari|dhruv kapoor|sahil joshi|nikhil rao|tanmay bose|yash pillai)\b/i.test(q);
   if (player && /six/.test(q)) return 'player_sixes';
@@ -184,6 +222,7 @@ export function matchIntent(question) {
   if (/six|boundar|four/.test(q)) return 'boundaries';
   if (/leaderboard|predict/.test(q)) return 'leaderboard';
   if (/score|how many|status|scoreboard|wickets/.test(q)) return 'score';
+
   return null;
 }
 
