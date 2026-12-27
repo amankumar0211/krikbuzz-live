@@ -1,8 +1,8 @@
-// Web Push send path, end to end against a local fake push service: a wicket sends a VAPID-signed,
-// encrypted request to the subscription endpoint; a 410 from that endpoint removes the subscription.
+﻿// Web Push end-to-end test against a local HTTPS push service.
+// Verifies VAPID signing, encrypted payload delivery, and removal of expired subscriptions.
+
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import * as webpush from 'web-push';
 import { execFileSync } from 'node:child_process';
@@ -10,102 +10,305 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import https from 'node:https';
+
 import { createInstance } from '../server.js';
 import { migrate, createPool, createDb } from '../src/db.js';
 
-const DB = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/krikbuzz_test';
+const DB = process.env.TEST_DATABASE_URL;
+
+if (!DB) {
+  throw new Error(
+    'TEST_DATABASE_URL is required. Refusing to run push tests against another database.'
+  );
+}
 
 async function waitFor(fn, ms = 5000) {
   const end = Date.now() + ms;
+
   while (Date.now() < end) {
     if (await fn()) return true;
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error('timed out');
+
+  throw new Error('Timed out waiting for expected condition');
 }
 
 test('a wicket sends a signed, encrypted Web Push; a 410 removes the subscription', async () => {
   const pool = createPool(DB);
-  await migrate(pool);
-  await createDb(pool).truncateAll();
 
+  let fake;
+  let inst;
+  let testAgent;
+  const previousGlobalAgent = https.globalAgent;
   const received = [];
-  let responseStatus = 201;
-  // web-push always uses TLS, so the fake push service is HTTPS with a throwaway self-signed certificate.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kbpush-'));
-  const keyFile = path.join(dir, 'key.pem');
-  const certFile = path.join(dir, 'cert.pem');
-  const toWslPath = (file) => execFileSync('wsl.exe', ['-d', 'Ubuntu-24.04', '--', 'wslpath', '-u', file.replaceAll('\\', '/')], { encoding: 'utf8' }).trim();
-  const opensslArgs = ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', process.platform === 'win32' ? toWslPath(keyFile) : keyFile, '-out', process.platform === 'win32' ? toWslPath(certFile) : certFile];
-  if (process.platform === 'win32') {
-    execFileSync('wsl.exe', ['-d', 'Ubuntu-24.04', '--', 'openssl', ...opensslArgs], { stdio: 'ignore' });
-  } else {
-    execFileSync('openssl', opensslArgs, { stdio: 'ignore' });
-  }
-  const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-  const fake = https.createServer({ key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) }, (req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      received.push({ url: req.url, headers: req.headers, bytes: Buffer.concat(chunks).length });
-      res.writeHead(responseStatus);
-      res.end();
-    });
-  });
-  await new Promise((r) => fake.listen(0, r));
-  const endpoint = `https://localhost:${fake.address().port}/push/1`;
-
-  const ua = crypto.createECDH('prime256v1');
-  ua.generateKeys();
-  const sub = {
-    endpoint,
-    keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') },
-  };
-  const vapid = webpush.generateVAPIDKeys();
   const errors = [];
-  // rnd fixed at 0.06 makes every delivery a wicket, so a single simulated ball triggers a push.
-  const inst = await createInstance({
-    port: 0, tickMs: 3_600_000, databaseUrl: DB, secret: 'push-test', adminEmails: ['admin@krikbuzz.dev'],
-    vapidPublic: vapid.publicKey, vapidPrivate: vapid.privateKey, vapidSubject: 'mailto:test@example.com',
-    rnd: () => 0.06, log: (...a) => errors.push(a.join(' ')),
-  });
-  const base = `http://localhost:${inst.port}`;
-  const post = (path, body, token) => fetch(base + path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
-  });
+
+  let responseStatus = 201;
+  let dir;
 
   try {
-    const fan = await (await post('/api/auth/signup', { email: 'wicket-fan@example.com', password: 'supersecret1', name: 'Fan' })).json();
-    const admin = await (await post('/api/auth/signup', { email: 'admin@krikbuzz.dev', password: 'supersecret1', name: 'Admin' })).json();
-    assert.equal((await post('/api/push/subscribe', sub, fan.token)).status, 201);
+    await migrate(pool);
+    await createDb(pool).truncateAll();
 
-    assert.equal((await post('/api/matches/demo/simulate', { count: 1 }, admin.token)).status, 200);
-    await waitFor(() => received.length >= 1).catch((e) => { throw new Error(e.message + ' | logged: ' + JSON.stringify(errors)); });
-    const req = received[0];
-    assert.equal(req.url, '/push/1');
-    assert.match(req.headers.authorization || '', /^vapid /i, 'request is signed with VAPID');
-    assert.equal(req.headers['content-encoding'], 'aes128gcm', 'payload is encrypted');
-    assert.ok(req.bytes > 0, 'encrypted body is present');
+    // Generate a temporary self-signed certificate for localhost.
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kbpush-'));
 
-    // The endpoint now reports the subscription as gone. The server must delete it.
+    const keyFile = path.join(dir, 'key.pem');
+    const certFile = path.join(dir, 'cert.pem');
+
+    const toWslPath = (file) =>
+      execFileSync(
+        'wsl.exe',
+        [
+          '-d',
+          'Ubuntu-24.04',
+          '--',
+          'wslpath',
+          '-u',
+          file.replaceAll('\\', '/'),
+        ],
+        { encoding: 'utf8' }
+      ).trim();
+
+    const keyPath =
+      process.platform === 'win32' ? toWslPath(keyFile) : keyFile;
+
+    const certPath =
+      process.platform === 'win32' ? toWslPath(certFile) : certFile;
+
+    const opensslArgs = [
+      'req',
+      '-x509',
+      '-newkey',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:prime256v1',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=DNS:localhost',
+      '-keyout',
+      keyPath,
+      '-out',
+      certPath,
+    ];
+
+    if (process.platform === 'win32') {
+      execFileSync(
+        'wsl.exe',
+        ['-d', 'Ubuntu-24.04', '--', 'openssl', ...opensslArgs],
+        { stdio: 'ignore' }
+      );
+    } else {
+      execFileSync('openssl', opensslArgs, { stdio: 'ignore' });
+    }
+
+    const certificate = fs.readFileSync(certFile);
+    const privateKey = fs.readFileSync(keyFile);
+
+    // Trust only this test certificate. Normal TLS verification remains enabled.
+    testAgent = new https.Agent({
+      ca: certificate,
+      rejectUnauthorized: true,
+    });
+
+    // web-push uses https.request without a custom agent.
+    // Temporarily make its default agent trust our test certificate.
+    https.globalAgent = testAgent;
+
+    fake = https.createServer(
+      { key: privateKey, cert: certificate },
+      (req, res) => {
+        const chunks = [];
+
+        req.on('data', (chunk) => chunks.push(chunk));
+
+        req.on('end', () => {
+          received.push({
+            url: req.url,
+            headers: req.headers,
+            bytes: Buffer.concat(chunks).length,
+          });
+
+          res.writeHead(responseStatus);
+          res.end();
+        });
+      }
+    );
+
+    await new Promise((resolve, reject) => {
+      fake.once('error', reject);
+      fake.listen(0, '127.0.0.1', resolve);
+    });
+
+    const endpoint = `https://localhost:${fake.address().port}/push/1`;
+
+    // Create a valid Web Push subscription.
+    const ua = crypto.createECDH('prime256v1');
+    ua.generateKeys();
+
+    const subscription = {
+      endpoint,
+      keys: {
+        p256dh: ua.getPublicKey().toString('base64url'),
+        auth: crypto.randomBytes(16).toString('base64url'),
+      },
+    };
+
+    const vapid = webpush.generateVAPIDKeys();
+
+    // Every simulated delivery is a wicket.
+    inst = await createInstance({
+      port: 0,
+      tickMs: 3_600_000,
+      databaseUrl: DB,
+      secret: 'push-test',
+      adminEmails: ['admin@krikbuzz.dev'],
+      vapidPublic: vapid.publicKey,
+      vapidPrivate: vapid.privateKey,
+      vapidSubject: 'mailto:test@example.com',
+      rnd: () => 0.06,
+      log: (...args) => errors.push(args.join(' ')),
+    });
+
+    const base = `http://localhost:${inst.port}`;
+
+    const post = (route, body, token) =>
+      fetch(base + route, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Register a fan and an administrator.
+    const fanResponse = await post('/api/auth/signup', {
+      email: 'wicket-fan@example.com',
+      password: 'supersecret1',
+      name: 'Fan',
+    });
+
+    assert.equal(fanResponse.status, 201);
+    const fan = await fanResponse.json();
+
+    const adminResponse = await post('/api/auth/signup', {
+      email: 'admin@krikbuzz.dev',
+      password: 'supersecret1',
+      name: 'Admin',
+    });
+
+    assert.equal(adminResponse.status, 201);
+    const admin = await adminResponse.json();
+
+    // Save the fan's push subscription.
+    const subscribeResponse = await post(
+      '/api/push/subscribe',
+      subscription,
+      fan.token
+    );
+
+    assert.equal(subscribeResponse.status, 201);
+
+    // Simulate a wicket and wait for the push request.
+    const firstSimulation = await post(
+      '/api/matches/demo/simulate',
+      { count: 1 },
+      admin.token
+    );
+
+    assert.equal(firstSimulation.status, 200);
+
+    await waitFor(() => received.length >= 1).catch((error) => {
+      throw new Error(
+        `${error.message} | Server logs: ${JSON.stringify(errors)}`
+      );
+    });
+
+    const firstRequest = received[0];
+
+    assert.equal(firstRequest.url, '/push/1');
+
+    assert.match(
+      firstRequest.headers.authorization || '',
+      /^vapid /i,
+      'request must contain a VAPID signature'
+    );
+
+    assert.equal(
+      firstRequest.headers['content-encoding'],
+      'aes128gcm',
+      'push payload must use aes128gcm encryption'
+    );
+
+    assert.ok(
+      firstRequest.bytes > 0,
+      'encrypted push payload must not be empty'
+    );
+
+    // Simulate an expired subscription response.
     responseStatus = 410;
-    await post('/api/matches/demo/simulate', { count: 1 }, admin.token);
+
+    const secondSimulation = await post(
+      '/api/matches/demo/simulate',
+      { count: 1 },
+      admin.token
+    );
+
+    assert.equal(secondSimulation.status, 200);
+
     await waitFor(() => received.length >= 2);
+
+    // The server should remove the subscription after receiving HTTP 410.
     await waitFor(async () => {
-      const n = (await pool.query('select count(*)::int as n from push_subscriptions where endpoint=$1', [endpoint])).rows[0].n;
-      return n === 0;
-    }).catch(() => {});
-    const rows = (await pool.query('select count(*)::int as n from push_subscriptions where endpoint=$1', [endpoint])).rows[0].n;
-    assert.equal(rows, 0, 'expired subscription is removed after 410');
-    assert.deepEqual(errors.filter((e) => /push failed/.test(e)), [], 'no unexpected push failures');
+      const result = await pool.query(
+        'SELECT COUNT(*)::int AS n FROM push_subscriptions WHERE endpoint = $1',
+        [endpoint]
+      );
+
+      return result.rows[0].n === 0;
+    });
+
+    const remaining = await pool.query(
+      'SELECT COUNT(*)::int AS n FROM push_subscriptions WHERE endpoint = $1',
+      [endpoint]
+    );
+
+    assert.equal(
+      remaining.rows[0].n,
+      0,
+      'expired subscription must be removed after HTTP 410'
+    );
+
+    assert.deepEqual(
+      errors.filter((entry) => /push failed/i.test(entry)),
+      [],
+      'there must be no unexpected push failures'
+    );
   } finally {
-    await inst.close();
+    // Restore Node's normal HTTPS agent before cleaning up.
+    https.globalAgent = previousGlobalAgent;
+
+    if (inst) {
+      await inst.close();
+    }
+
+    if (fake) {
+      await new Promise((resolve) => fake.close(resolve));
+    }
+
+    if (testAgent) {
+      testAgent.destroy();
+    }
+
     await pool.end();
-    await new Promise((r) => fake.close(r));
-    if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
-    fs.rmSync(dir, { recursive: true, force: true });
+
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

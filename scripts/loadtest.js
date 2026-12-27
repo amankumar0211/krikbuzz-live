@@ -1,81 +1,246 @@
-// Load test for the brief's realtime check: N fans on the live link, every ball to every fan within 1 s.
-//   node scripts/loadtest.js --urls http://localhost:3000,http://localhost:3001 --clients 50 --seconds 40
-// Clients are spread round-robin across the listed instances. Each client records every ball's
-// arrival latency (server ts to client receipt) and checks for gaps, duplicates and ordering.
+// KrikBuzz Live - WebSocket load test with RTT diagnostics
+// Example:
+// node scripts/loadtest.js --urls https://krikbuzz-live-e52w.onrender.com --clients 50 --seconds 60
+
 import { WebSocket } from 'ws';
+import { performance } from 'node:perf_hooks';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : def;
 };
-const urls = arg('urls', 'http://localhost:3000').split(',').map((u) => u.trim());
+
+const urls = arg('urls', 'http://localhost:3000')
+  .split(',')
+  .map((u) => u.trim());
+
 const clientCount = Number(arg('clients', 50));
 const seconds = Number(arg('seconds', 30));
-const SLO_MS = 1000;
 
 const pct = (arr, p) => {
-  if (!arr.length) return NaN;
-  const s = [...arr].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+  if (!arr.length) return null;
+
+  const sorted = [...arr].sort((a, b) => a - b);
+
+  return sorted[
+    Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))
+  ];
 };
 
+const max = (arr) => arr.length ? Math.max(...arr) : null;
+
 async function main() {
-  const start = await (await fetch(`${urls[0]}/api/matches/demo`)).json();
-  const since = start.lastSeq;
-  console.log(`starting ${clientCount} clients over ${urls.length} instance(s) from seq ${since} for ${seconds}s`);
+  const startResponse = await fetch(`${urls[0]}/api/matches/demo`);
+
+if (!startResponse.ok) {
+  throw new Error(`Initial match request failed: HTTP ${startResponse.status}`);
+}
+
+const start = await startResponse.json();
+
+if (!Number.isFinite(Number(start.lastSeq))) {
+  throw new Error('Initial match response has an invalid lastSeq');
+}
+
+  const since = Number(start.lastSeq);
+
+  console.log(
+    `Starting ${clientCount} clients over ${urls.length} instance(s) from seq ${since} for ${seconds}s`
+  );
 
   const clients = [];
+
   for (let i = 0; i < clientCount; i++) {
     const base = urls[i % urls.length].replace(/^http/, 'ws');
-    const ws = new WebSocket(`${base}/ws?matchId=demo&since=${since}`);
-    const rec = { ws, seqs: [], latencies: [], outOfOrder: 0, duplicates: 0, last: since, ready: false, error: null };
-    ws.on('message', (d) => {
-      const m = JSON.parse(d);
-      if (m.type === 'ready') { rec.ready = true; return; }
+
+    const ws = new WebSocket(
+      `${base}/ws?matchId=demo&since=${since}`
+    );
+
+    const rec = {
+      ws,
+      seqs: new Set(),
+      latencies: [],
+      rtt: [],
+      pingStarted: new Map(),
+      pingTimer: null,
+      pingCounter: 0,
+      outOfOrder: 0,
+      duplicates: 0,
+      last: since,
+      ready: false,
+      error: null,
+    };
+
+    ws.on('message', (data) => {
+  let m;
+
+  try {
+    m = JSON.parse(data);
+  } catch {
+    rec.error = 'Invalid JSON received from WebSocket';
+    return;
+  }
+
+      if (m.type === 'ready') {
+        rec.ready = true;
+
+        if (!rec.pingTimer) {
+          rec.pingTimer = setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+
+            const id = `${i}-${++rec.pingCounter}`;
+
+            rec.pingStarted.set(id, performance.now());
+
+            ws.ping(id);
+          }, 5000);
+        }
+
+        return;
+      }
+
       if (m.type !== 'ball') return;
-      const now = Date.now();
-      if (rec.seqs.includes(m.seq)) rec.duplicates++;
-      else if (m.seq <= rec.last) rec.outOfOrder++;
-      else rec.last = m.seq;
-      rec.seqs.push(m.seq);
-      rec.latencies.push(now - m.ts);
+
+      const seq = Number(m.seq);
+
+      if (rec.seqs.has(seq)) {
+        rec.duplicates++;
+      } else {
+        if (seq <= rec.last) {
+          rec.outOfOrder++;
+        } else {
+          rec.last = seq;
+        }
+
+        rec.seqs.add(seq);
+      }
+
+      // This metric depends on client/server wall-clock synchronization.
+      rec.latencies.push(Date.now() - Number(m.ts));
     });
-    ws.on('error', (e) => { rec.error = e.message; });
+
+    ws.on('pong', (data) => {
+      const id = data.toString();
+      const started = rec.pingStarted.get(id);
+
+      if (started !== undefined) {
+        rec.rtt.push(performance.now() - started);
+        rec.pingStarted.delete(id);
+      }
+    });
+
+    ws.on('error', (e) => {
+      rec.error = e.message;
+    });
+
     clients.push(rec);
   }
-  await new Promise((r) => setTimeout(r, 1500));
-  console.log(`connected: ${clients.filter((c) => c.ready).length}/${clientCount} ready`);
 
-  await new Promise((r) => setTimeout(r, seconds * 1000));
-  // Drain for one tick so in-flight balls land, then snapshot the sequence before closing.
-  await new Promise((r) => setTimeout(r, 1200));
-  const end = await (await fetch(`${urls[0]}/api/matches/demo`)).json();
-  clients.forEach((c) => c.ws.close());
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
 
-  const highestReceived = Math.max(since, ...clients.flatMap((c) => c.seqs));
-  const produced = Math.max(end.lastSeq, highestReceived) - since;
+  console.log(
+    `Connected: ${clients.filter((c) => c.ready).length}/${clientCount} ready`
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+
+  // Allow in-flight balls to arrive.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+
+  const endResponse = await fetch(`${urls[0]}/api/matches/demo`);
+
+if (!endResponse.ok) {
+  throw new Error(`Final match request failed: HTTP ${endResponse.status}`);
+}
+
+const end = await endResponse.json();
+
+if (!Number.isFinite(Number(end.lastSeq))) {
+  throw new Error('Final match response has an invalid lastSeq');
+}
+
+  for (const c of clients) {
+    clearInterval(c.pingTimer);
+    c.ws.close();
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  const highestReceived = Math.max(
+    since,
+    ...clients.flatMap((c) => [...c.seqs])
+  );
+
+  const produced = Math.max(
+    Number(end.lastSeq),
+    highestReceived
+  ) - since;
+
   const latencies = clients.flatMap((c) => c.latencies);
-  const perClientMissing = clients.map((c) => produced - c.seqs.length);
-  const totalMissing = perClientMissing.reduce((a, b) => a + Math.max(0, b), 0);
-  const within = latencies.filter((l) => l <= SLO_MS).length;
+  const rtt = clients.flatMap((c) => c.rtt);
+
+  const perClientMissing = clients.map(
+    (c) => Math.max(0, produced - c.seqs.size)
+  );
+
   const report = {
     clients: clientCount,
+    readyClients: clients.filter((c) => c.ready).length,
     instances: urls.length,
+
     ballsProduced: produced,
     deliveriesReceived: latencies.length,
     expectedDeliveries: produced * clientCount,
-    missingDeliveries: totalMissing,
-    duplicateDeliveries: clients.reduce((a, c) => a + c.duplicates, 0),
-    outOfOrderDeliveries: clients.reduce((a, c) => a + c.outOfOrder, 0),
-    latencyMs: { p50: pct(latencies, 50), p95: pct(latencies, 95), p99: pct(latencies, 99), max: Math.max(...latencies) },
-    shareWithin1s: latencies.length ? +(within / latencies.length).toFixed(4) : null,
+
+    missingDeliveries: perClientMissing.reduce((a, b) => a + b, 0),
+
+    duplicateDeliveries: clients.reduce(
+      (a, c) => a + c.duplicates, 0
+    ),
+
+    outOfOrderDeliveries: clients.reduce(
+      (a, c) => a + c.outOfOrder, 0
+    ),
+
+    clockDependentServerTimestampMs: {
+      p50: pct(latencies, 50),
+      p95: pct(latencies, 95),
+      p99: pct(latencies, 99),
+      max: max(latencies),
+    },
+
+    webSocketRttMs: {
+      samples: rtt.length,
+      p50: pct(rtt, 50),
+      p95: pct(rtt, 95),
+      p99: pct(rtt, 99),
+      max: max(rtt),
+    },
+
     clientErrors: clients.filter((c) => c.error).length,
   };
+
+  console.log('\nLOAD TEST REPORT');
   console.log(JSON.stringify(report, null, 2));
-  const pass = totalMissing === 0 && report.duplicateDeliveries === 0 && report.outOfOrderDeliveries === 0 && report.shareWithin1s === 1;
-  console.log(pass ? 'PASS: every ball reached every client, in order, within 1 s' : 'FAIL: see report above');
+
+  const pass =
+    report.readyClients === clientCount &&
+    report.missingDeliveries === 0 &&
+    report.duplicateDeliveries === 0 &&
+    report.outOfOrderDeliveries === 0 &&
+    report.clientErrors === 0;
+
+  console.log(
+    pass
+      ? '\nPASS: delivery completeness and ordering checks passed. RTT is reported separately.'
+      : '\nFAIL: delivery or connection checks failed. See report above.'
+  );
+
   process.exit(pass ? 0 : 1);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

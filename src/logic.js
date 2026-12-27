@@ -189,13 +189,58 @@ const NUM_TOKEN_RE = /\d+(?:\.\d+)?|\b(?:zero|one|two|three|four|five|six|seven|
 const numberSequence = (text) =>
   (text.match(NUM_TOKEN_RE) ?? []).map((value) => value.toLowerCase());
 const rosterIn = (t) => ROSTER.filter((n) => t.includes(n));
+const CRICKET_PHRASES = new Set([
+  'good length delivery',
+  'cover drive',
+  'straight drive',
+  'square drive',
+  'long on',
+  'long off',
+  'deep midwicket',
+  'fine leg',
+  'third man',
+  'mid on',
+  'mid off',
+  'full toss',
+  'short ball',
+  'power play',
+]);
 
+function hasUnverifiedName(text, allowedNames = new Set()) {
+  const phrases = [...text.matchAll(/\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b/g)];
+
+  return phrases.some((match) => {
+    const phrase = match[0].toLowerCase();
+
+    return !allowedNames.has(phrase) &&
+      !CRICKET_PHRASES.has(phrase);
+  });
+}
 function numbersAllowed(text, facts) {
   const factText = JSON.stringify(facts);
-  const digits = new Set(numbersIn(factText));
-  if (!numbersIn(text).every((n) => digits.has(n))) return false;
+
+  const digits = new Set(numbersIn(factText).map(Number));
+
+  if (!numbersIn(text).every((n) => digits.has(Number(n)))) {
+    return false;
+  }
+
   const words = new Set(numberWordsIn(factText));
-  return numberWordsIn(text).every((w) => words.has(w));
+
+  const wordValues = {
+    zero: 0, one: 1, two: 2, three: 3, four: 4,
+    five: 5, six: 6, seven: 7, eight: 8, nine: 9,
+    ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+    fourteen: 14, fifteen: 15, sixteen: 16,
+    seventeen: 17, eighteen: 18, nineteen: 19,
+    twenty: 20, thirty: 30, forty: 40, fifty: 50,
+    sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+    hundred: 100, thousand: 1000
+  };
+
+  return numberWordsIn(text).every(
+    (word) => words.has(word) || digits.has(wordValues[word])
+  );
 }
 
 export function validateAnswer(text, facts, plain) {
@@ -220,15 +265,30 @@ export function validateAnswer(text, facts, plain) {
 }
 
 export function validateCommentary(text, facts) {
-  if (typeof text !== 'string' || !text.trim() || text.length > 160) return false;
+  if (typeof text !== 'string' || !text.trim() || text.length > 160) {
+    return false;
+  }
 
   if (text.trim().split(/\s+/).length > 20) return false;
 
   if (!numbersAllowed(text, facts)) return false;
 
-  const allowed = new Set([facts.batter, facts.bowler]);
+  // Do not allow number words to introduce ambiguous score claims.
+  if (numberWordsIn(text).length > 0 && rosterIn(text).length > 0) {
+  return false;
+}
+  // Only allow player names present in the actual ball facts.
+  const allowedNames = new Set(
+    [...(facts.names ?? []), facts.batter, facts.bowler]
+      .filter(Boolean)
+      .map((name) => name.toLowerCase())
+  );
 
-  if (!rosterIn(text).every((n) => allowed.has(n))) return false;
+  if (rosterIn(text).some((name) => !allowedNames.has(name.toLowerCase()))) {
+    return false;
+  }
+
+  if (hasUnverifiedName(text, allowedNames)) return false;
 
   const lower = text.toLowerCase();
 
@@ -243,8 +303,10 @@ export function validateCommentary(text, facts) {
   if (/\bout\b/.test(lower) && !facts.wicket) return false;
 
   // A dot ball must have no runs, wicket, or extra.
-  if (/\bdot\b/.test(lower) &&
-      (facts.runs !== 0 || facts.wicket || facts.extra)) {
+  if (
+    /\bdot\b/.test(lower) &&
+    (facts.runs !== 0 || facts.wicket || facts.extra)
+  ) {
     return false;
   }
 

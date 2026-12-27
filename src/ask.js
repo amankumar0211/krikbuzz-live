@@ -59,19 +59,44 @@ function render(f) {
 }
 
 export async function answerQuestion({ db, state, question }) {
-  let intent = matchIntent(question);
-  if (!intent && llm.configured()) intent = await llm.classifyIntent(question);
-  if (!intent || !INTENTS.includes(intent)) intent = 'unsupported';
-  if (intent === 'unsupported') return { answer: REFUSAL, source: 'refusal', intent };
+  const deterministicIntent = matchIntent(question);
+  let intent = deterministicIntent;
+
+  if (!intent && llm.configured()) {
+    intent = await llm.classifyIntent(question);
+  }
+
+  if (!intent || !INTENTS.includes(intent)) {
+    intent = 'unsupported';
+  }
+
+  if (intent === 'unsupported') {
+    return { answer: REFUSAL, source: 'refusal', intent };
+  }
 
   const balls = await db.ballsForMatchNo(state.matchNo);
-  const leaderboard = intent === 'leaderboard' ? await db.leaderboard(state.matchNo) : [];
+
+  const leaderboard =
+    intent === 'leaderboard'
+      ? await db.leaderboard(state.matchNo)
+      : [];
+
   const facts = factsFor(intent, { balls, state, leaderboard });
   const plain = render(facts);
 
+  // Deterministic questions always use verified match data.
+  if (deterministicIntent) {
+    return { answer: plain, source: 'data', intent };
+  }
+
+  // LLM phrasing is allowed only for questions classified by the LLM.
   if (!facts.none && llm.configured()) {
     const phrased = await llm.phrase(question, facts);
-    if (validateAnswer(phrased, facts, plain)) return { answer: phrased, source: 'llm', intent };
+
+    if (validateAnswer(phrased, facts, plain)) {
+      return { answer: phrased, source: 'llm', intent };
+    }
   }
+
   return { answer: plain, source: 'data', intent };
 }

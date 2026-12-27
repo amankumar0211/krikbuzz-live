@@ -5,11 +5,13 @@ import { WebSocket } from 'ws';
 import { createInstance } from '../server.js';
 import { migrate, createPool, createDb } from '../src/db.js';
 import { setLlmOverride } from '../src/llm.js';
+import { validateCommentary } from '../src/logic.js';
 
 const DB = process.env.TEST_DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/krikbuzz_test';
 const REDIS = process.env.REDIS_URL;
 const boot = (extra = {}) => createInstance({
   port: 0, tickMs: 3_600_000, databaseUrl: DB, secret: 'test-secret',
+  redisChannel: 'krikbuzz:test',
   adminEmails: ['admin@krikbuzz.dev'], log: () => {}, ...extra,
 });
 
@@ -320,27 +322,70 @@ test('LLM moderation: a model verdict blocks a message the blocklist would not c
   }
 });
 
-test('LLM commentary: a grounded line is broadcast as an update; an invented-number line is dropped', async () => {
+test('LLM commentary: grounded JSON is broadcast; invented numbers and player identities are rejected', async () => {
   const ws = await open(`${wsBase}/ws?matchId=demo&since=999999`);
-  setLlmOverride(({ system }) => (system.includes('live cricket commentary')
-    ? 'Tight line and length, and the batter works it away calmly.'
-    : '{}'));
+
+  const makeResponse = (user, commentary, bowlerOverride) => {
+    const facts = JSON.parse(user);
+    return JSON.stringify({
+      batter: facts.batter,
+      bowler: bowlerOverride ?? facts.bowler,
+      commentary,
+    });
+  };
+
+  setLlmOverride(({ system, user }) => system.includes('professional live cricket commentator')
+    ? makeResponse(user, 'Tight line and length, and the batter works it away calmly.')
+    : '{}');
+
   const got = nextMessage(ws, (m) => m.type === 'commentary');
   await simulate(1);
   const c = await got;
   assert.equal(c.source, 'llm');
   assert.ok(c.text.startsWith('Tight line'));
 
-  setLlmOverride(({ system }) => (system.includes('live cricket commentary') ? 'Ninety-nine runs scored!' : '{}'));
-  let leaked = false;
-  const watch = (d) => { if (JSON.parse(d).type === 'commentary') leaked = true; };
-  ws.on('message', watch);
-  await simulate(1);
-  await new Promise((r) => setTimeout(r, 300));
-  ws.off('message', watch);
-  setLlmOverride(null);
-  assert.equal(leaked, false, 'a commentary line with an invented number must not be broadcast');
-  ws.close();
+  const rejectedCases = [
+{
+  name: 'invented player identity',
+  response: ({ user }) => makeResponse(user, 'A good delivery.', 'Jasprit Bumrah'),
+},
+{
+  name: 'invented player name in commentary',
+  response: ({ user }) =>
+    makeResponse(user, 'The batter hits four off Jasprit Bumrah.'),
+},
+      {
+      name: 'invented number',
+      response: ({ user }) => makeResponse(user, 'Ninety-nine runs scored!'),
+    },
+    {
+      name: 'invented player identity',
+      response: ({ user }) => makeResponse(user, 'A good delivery.', 'Jasprit Bumrah'),
+    },
+  ];
+
+  try {
+    for (const item of rejectedCases) {
+      let leaked = false;
+      const watch = (d) => {
+        if (JSON.parse(d).type === 'commentary') leaked = true;
+      };
+      ws.on('message', watch);
+
+      setLlmOverride((args) => args.system.includes('professional live cricket commentator')
+        ? item.response(args)
+        : '{}');
+
+      await simulate(1);
+      await new Promise((r) => setTimeout(r, 300));
+      ws.off('message', watch);
+
+      assert.equal(leaked, false, `${item.name} must not be broadcast`);
+    }
+  } finally {
+    setLlmOverride(null);
+    ws.close();
+  }
 });
 
 test('push: subscriptions are stored; the key endpoint reports whether push is enabled', async () => {
@@ -370,32 +415,81 @@ test('unknown match id returns 404', async () => {
 });
 
 test('two instances share one match over Redis pub/sub', { skip: !REDIS && 'set REDIS_URL to run' }, async () => {
-  const a = await boot({ redisUrl: REDIS });
-  const b = await boot({ redisUrl: REDIS });
+  const a = await boot({ redisUrl: REDIS, log: (...args) => console.error('[INSTANCE A]', ...args) });
+  const b = await boot({ redisUrl: REDIS, log: (...args) => console.error('[INSTANCE B]', ...args) });
+
+  let ws;
+
   try {
     const aurl = `http://localhost:${a.port}`;
     const bws = `ws://localhost:${b.port}`;
+
+    await simulate(1, aurl);
+
     const { body } = await j('/api/matches/demo/balls?since=0', { url: aurl });
     const last = body.balls.at(-1).seq;
-    // Client is on instance B. The step runs on instance A. The ball reaches B only through Redis.
-    const ws = await open(`${bws}/ws?matchId=demo&since=${last}`);
-    const live = nextMessage(ws, (m) => m.type === 'ball' && m.seq > last);
-    await simulate(1, aurl);
-    assert.equal((await live).seq, last + 1);
 
+    ws = new WebSocket(`${bws}/ws?matchId=demo&since=${last}`);
+
+// Register the message listener BEFORE waiting for connection open.
+const readyPromise = nextMessage(
+  ws,
+  (m) => m.type === 'ready',
+  5000
+);
+
+await new Promise((resolve, reject) => {
+  ws.once('open', resolve);
+  ws.once('error', reject);
+});
+
+console.log('[REDIS TEST] WebSocket connected; waiting for ready');
+
+const ready = await readyPromise;
+console.log('[REDIS TEST] Ready received:', ready);
+    assert.ok(ready.lastSeq >= last);
+
+    // Verify a ball published by A reaches the WebSocket on B.
+    const live = nextMessage(
+      ws,
+      (m) => m.type === 'ball' && m.seq > last,
+      1500
+    );
+
+    await simulate(1, aurl);
+
+    console.log('WAITING FOR BALL');
+    const ball = await live;
+    console.log('WAITING FOR CHAT');
+    assert.equal(ball.seq, last + 1);
+
+    // Verify chat published by A reaches the WebSocket on B.
     const chatUser = await signup(uniq(), 'Crosser');
-    const chatMsg = nextMessage(ws, (m) => m.type === 'chat');
-    await j('/api/matches/demo/chat', { method: 'POST', token: chatUser.body.token, body: { text: 'cross-instance hello' }, url: aurl });
+
+    const chatMsg = nextMessage(
+      ws,
+      (m) => m.type === 'chat',
+      3000
+    );
+
+    const chatResponse = await j('/api/matches/demo/chat', {
+      method: 'POST',
+      token: chatUser.body.token,
+      body: { text: 'cross-instance hello' },
+      url: aurl,
+    });
+
+    assert.equal(chatResponse.status, 201);
     assert.equal((await chatMsg).message.text, 'cross-instance hello');
-    ws.close();
   } finally {
+    if (ws) ws.close();
     await a.close();
     await b.close();
   }
 });
 
 test('the sequence advances exactly once per ball when two instances simulate concurrently', { skip: !REDIS && 'set REDIS_URL to run' }, async () => {
-  const b = await boot({ redisUrl: REDIS });
+  const b = await boot({ redisUrl: REDIS, log: (...args) => console.error('[INSTANCE B]', ...args) });
   try {
     const burl = `http://localhost:${b.port}`;
     const before2 = (await j('/api/matches/demo')).body.lastSeq;
@@ -407,5 +501,74 @@ test('the sequence advances exactly once per ball when two instances simulate co
     seqs.forEach((s, i) => assert.equal(s, seqs[0] + i));
   } finally {
     await b.close();
+  }
+});
+
+test('AI commentary validator rejects ungrounded output', () => {
+  const facts = {
+    batter: 'Arjun Mehta',
+    bowler: 'Vikram Rao',
+    runs: 4,
+    extra: null,
+    wicket: null,
+    score: '45/1',
+    overs: '10.2',
+    names: ['Arjun Mehta', 'Vikram Rao'],
+  };
+
+  const cases = [
+  {
+    name: 'Valid commentary',
+    text: 'The batter finds the gap for four.',
+    expected: true,
+  },
+  {
+    name: 'Invented player name',
+    text: 'The batter hits four off Jasprit Bumrah.',
+    expected: false,
+  },
+  {
+    name: 'Wrong roster player',
+    text: 'Arjun Mehta finds the gap for four.',
+    expected: false,
+  },
+  {
+    name: 'Invented runs',
+    text: 'Arjun Mehta scores ninety-nine runs.',
+    expected: false,
+  },
+  {
+    name: 'Wrong roster batter',
+    text: 'Rohan Sethi finds the gap for four.',
+    expected: false,
+  },
+  {
+    name: 'Wrong roster bowler',
+    text: 'Arjun Mehta hits four off Imran Shah.',
+    expected: false,
+  },
+  {
+    name: 'Invented player outside roster',
+    text: 'Arjun Mehta hits four off Jasprit Bumrah.',
+    expected: false,
+  },
+  {
+    name: 'False wicket',
+    text: 'Arjun Mehta is bowled by Vikram Rao.',
+    expected: false,
+  },
+  {
+    name: 'Empty output',
+    text: '',
+    expected: false,
+  },
+];
+
+  for (const item of cases) {
+    assert.equal(
+      validateCommentary(item.text, facts),
+      item.expected,
+      item.name
+    );
   }
 });

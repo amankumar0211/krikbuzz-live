@@ -9,6 +9,7 @@ export function configFromEnv(env = process.env) {
     tickMs: Number(env.TICK_MS) || 3000,
     databaseUrl: env.DATABASE_URL,
     redisUrl: env.REDIS_URL || undefined,
+    redisChannel: env.REDIS_CHANNEL || 'krikbuzz:match',
     secret: env.TOKEN_SECRET,
     adminEmails: (env.ADMIN_EMAILS || 'admin@krikbuzz.dev').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
     vapidPublic: env.VAPID_PUBLIC_KEY,

@@ -27,7 +27,7 @@ async function complete({ system, user, json = false }) {
         body: JSON.stringify({
           model: process.env.GROQ_MODEL || 'llama-3.1-8b-instant',
           temperature: 0.2,
-          max_tokens: 120,
+          max_tokens: 500,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           ...(json ? { response_format: { type: 'json_object' } } : {}),
         }),
@@ -102,11 +102,39 @@ export async function phrase(question, facts) {
 
 export async function commentaryLine(facts) {
   if (!configured()) return null;
+
   try {
-    return (await complete({
-      system: 'Write one line of live cricket commentary for this delivery. Use only the facts given. Do not add numbers or player names beyond the facts. At most 20 words. Reply with the line only.',
+    const result = await complete({
+      system: `You are a professional live cricket commentator.
+
+Return only a valid JSON object with exactly these fields:
+{"batter":"...","bowler":"...","commentary":"..."}
+
+The batter and bowler fields MUST exactly match the supplied facts.
+Write exactly one natural cricket commentary sentence.
+Refer to players only as "the batter" or "the bowler".
+Do not include any player names in the commentary sentence.
+Use only the supplied facts.
+Never invent runs, wickets, scores, overs, or events.Maximum 18 words in commentary.
+Do not include markdown or code fences.`,
       user: JSON.stringify(facts),
-    })).trim();
+      json: true,
+    });
+
+    const parsed = JSON.parse(result);
+
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.batter !== facts.batter ||
+      parsed.bowler !== facts.bowler ||
+      typeof parsed.commentary !== 'string'
+    ) {
+      return null;
+    }
+
+    const text = parsed.commentary.trim();
+    return text || null;
   } catch {
     return null;
   }

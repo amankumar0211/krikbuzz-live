@@ -1,3 +1,13 @@
 node_modules/
-.env
+.env*
+!.env.example
 *.log
+*.bak
+*.backup
+evaluation-logs/
+evaluation-report.json
+test-results.txt
+test/api.test.js.before-redis-diagnostics
+
+tests/
+*.ai-backup

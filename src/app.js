@@ -236,7 +236,7 @@ app.post('/api/matches/:id/chat', matchGuard, auth, h(async (req, res) => {
   };
 
   await db.insertChat(message);
-  bus.publish({ type: 'chat', message });
+  await bus.publish({ type: 'chat', message });
 
   res.status(201).json({ message });
 }));
@@ -290,7 +290,7 @@ export async function createInstance(input) {
   await migrate(pool);
   const db = createDb(pool);
   const hub = createHub({ db, log: cfg.log });
-  const bus = await createBus({ url: cfg.redisUrl, onMessage: (m) => hub.deliver(m) });
+  const bus = await createBus({ url: cfg.redisUrl, channel: cfg.redisChannel, onMessage: (m) => hub.deliver(m) });
   const push = createPush({ db, cfg, log: cfg.log });
   const sim = createSimulator({ pool, db, bus, push, log: cfg.log, rnd: cfg.rnd });
   const tokens = makeTokens(cfg.secret);

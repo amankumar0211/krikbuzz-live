@@ -5,8 +5,12 @@ import { chromium } from 'playwright-core';
 import { createInstance } from '../server.js';
 import { migrate, createPool, createDb } from '../src/db.js';
 
-const DB = process.env.DATABASE_URL || 'postgres://postgres:postgres@localhost:5432/krikbuzz_test';
-const CHROME = process.env.CHROME_PATH || '/opt/google/chrome/chrome';
+const DB = process.env.TEST_DATABASE_URL;
+
+if (!DB) {
+  throw new Error('TEST_DATABASE_URL is required. Refusing to run browser tests against another database.');
+}
+const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 
 const pool = createPool(DB);
 await migrate(pool);
