@@ -35,7 +35,7 @@ export DATABASE_URL=postgres://postgres:postgres@localhost:5432/krikbuzz
 export REDIS_URL=redis://localhost:6379        # optional; enables several instances
 export TOKEN_SECRET=dev-secret
 npm start                                       # http://localhost:3000
-npm test                                        # 37 tests; set REDIS_URL to include the 2-instance tests
+npm test                                        # 40 tests passed in the latest verified local run
 npm run test:browser                            # 11 checks in headless Chrome (set CHROME_PATH)
 npm run loadtest -- --urls http://localhost:3000 --clients 50 --seconds 30
 ```
@@ -115,11 +115,11 @@ WebSocket message types: `ball`, `ready`, `commentary` (an AI line that replaces
 
 Everything below was run in this build environment, with Postgres 16 and Redis 7 running locally.
 
-**Automated tests: `npm test`, 37 of 37 passing.**
-- 15 unit tests for the pure logic: over counting, scoring, the prediction window, innings rules, stats, and the grounding validators.
-- 22 integration tests against real Postgres: the API contract, roles, sequencing, the scorecard, replay after reconnect, the 1-second live check, predictions, persistence across a restart, chat limits and moderation, the Ask and commentary guardrails, PWA assets, and push subscription.
-- 1 Web Push test: a wicket sends a VAPID-signed, encrypted request to a fake HTTPS push service, and a 410 response removes the subscription. The fake service is local, so this does not prove delivery through a real browser push service.
-- 2 multi-instance tests over Redis: fan-out across instances, and exactly-once sequencing under concurrent simulation.
+**Automated tests: `npm test`, 40 of 40 passing in the latest verified local run (2026-12-27).**
+- Unit tests for the pure logic: over counting, scoring, the prediction window, innings rules, stats, and the grounding validators.
+- Integration tests against real Postgres: the API contract, roles, sequencing, the scorecard, replay after reconnect, the 1-second live check, predictions, persistence across a restart, chat limits and moderation, the Ask and commentary guardrails, PWA assets, and push subscription.
+- Web Push coverage: a wicket sends a VAPID-signed, encrypted request to a fake HTTPS push service, and a 410 response removes the subscription. The fake service is local, so this does not prove delivery through a real browser push service.
+- Multi-instance tests over Redis: fan-out across instances, and exactly-once sequencing under concurrent simulation.
 
 **Browser smoke test: `npm run test:browser`, 11 of 11 passing** in headless Chrome at a 390px mobile viewport:
 live connection, feed rendering, a live ball arriving without a reload, a prediction locking in, the leaderboard, posting chat, a grounded Ask answer, service worker registration and control, an offline reload that shows the last scorecard with an offline banner, no horizontal overflow, and labelled controls. No page errors.
@@ -174,3 +174,35 @@ These are same-machine runs. They show the fan-out path meets the 1-second targe
 **How do you stop the AI inventing stats?** The model never supplies numbers. Facts are computed from stored balls first, and the model can only choose from a fixed list of intents or rephrase those facts. Every model output is checked: each number and each player name in it must appear in the facts, and number words such as "ninety-nine" count as numbers. If the check fails, the plain data answer is shown instead. Questions the data can't answer are refused. The tests include a model that returns "999 runs", and check that it is rejected.
 
 **What breaks first at 100,000 fans?** Per-instance socket capacity and the replay read path. See the list above.
+
+
+## Test accounts
+
+There is no pre-created public reviewer account. Reviewers can create their own fan account using the Sign Up form or the API:
+
+```http
+POST /api/auth/signup
+Content-Type: application/json
+
+{
+  "email": "your-email@example.com",
+  "password": "your-password-at-least-8-characters",
+  "name": "Your Name"
+}
+```
+
+A successful signup returns a bearer token and a user with the `fan` role. Use the same email and password in the Login form later. Do not use automated-test credentials on the public deployment. Admin access is controlled separately by server configuration.
+
+
+
+## AI usage log
+
+The AI Match Assistant and other AI-assisted features use the following workflow:
+
+- **Question intent:** deterministic keyword and intent rules run first. Common spelling mistakes and Romanized Hinglish variants are normalized by the match-question logic.
+- **Optional classification:** if deterministic intent matching does not identify a supported question and an LLM provider is configured, the adapter can classify it into the fixed intent list.
+- **Grounded answers:** answer facts and statistics are calculated from stored match-ball data. Model-generated phrasing is accepted only after factual validation; otherwise the deterministic answer is used.
+- **Commentary:** deterministic commentary is available immediately. Optional model commentary is generated separately and validated against the delivery facts.
+- **Chat moderation:** an optional model verdict is combined with the local blocklist. If the model is unavailable, the blocklist remains the fallback.
+- **Provider configuration:** `LLM_PROVIDER=none` is the default. Groq and Gemini require their respective environment variables and API keys. No API key is committed to this repository.
+- **Limitations:** the assistant only answers supported match-data questions. It does not have unrestricted access to external facts or future match results. Romanized Hinglish support does not imply full Devanagari-language support.
