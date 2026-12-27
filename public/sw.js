@@ -1,6 +1,6 @@
 // Service worker: app shell is cached for offline use. Match data is network-first with a cache
 // fallback, so the last scorecard stays readable when the network drops. Auth, chat and ask are never cached.
-const SHELL = 'kb-shell-v3';
+const SHELL = 'kb-shell-v4';
 const DATA = 'kb-data-v3';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
@@ -9,7 +9,11 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith('kb-shell-') && key !== SHELL).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (e) => {

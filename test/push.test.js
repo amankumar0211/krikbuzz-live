@@ -167,6 +167,8 @@ test('a wicket sends a signed, encrypted Web Push; a 410 removes the subscriptio
       databaseUrl: DB,
       secret: 'push-test',
       adminEmails: ['admin@krikbuzz.dev'],
+      adminEmail: 'admin@krikbuzz.dev',
+      adminPassword: 'supersecret1',
       vapidPublic: vapid.publicKey,
       vapidPrivate: vapid.privateKey,
       vapidSubject: 'mailto:test@example.com',
@@ -196,13 +198,12 @@ test('a wicket sends a signed, encrypted Web Push; a 410 removes the subscriptio
     assert.equal(fanResponse.status, 201);
     const fan = await fanResponse.json();
 
-    const adminResponse = await post('/api/auth/signup', {
+    const adminResponse = await post('/api/auth/login', {
       email: 'admin@krikbuzz.dev',
       password: 'supersecret1',
-      name: 'Admin',
     });
 
-    assert.equal(adminResponse.status, 201);
+    assert.equal(adminResponse.status, 200);
     const admin = await adminResponse.json();
 
     // Save the fan's push subscription.

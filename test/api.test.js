@@ -241,7 +241,7 @@ test('persistence: after a restart the balls, leaderboard and accounts are still
   const ballsAfter = (await j('/api/matches/demo/balls?since=0')).body.balls.map((b) => b.seq);
   assert.deepEqual(ballsAfter, ballsBefore);
   assert.deepEqual((await j('/api/matches/demo/leaderboard')).body.leaderboard, lbBefore);
-  assert.equal((await j('/api/auth/login', { method: 'POST', body: { email: 'admin@krikbuzz.dev', password: 'supersecret1' } })).status, 200);
+  assert.equal((await j('/api/auth/login', { method: 'POST', body: { email: 'admin@krikbuzz.dev', password: 'test-admin-password' } })).status, 200);
 });
 
 test('chat: auth required, moderation returns 422, rate limit returns 429', async () => {
@@ -260,6 +260,7 @@ test('chat: auth required, moderation returns 422, rate limit returns 429', asyn
 test('chat is broadcast in real time to websocket clients', async () => {
   const u = await signup(uniq(), 'Broadcaster');
   const ws = await open(`${wsBase}/ws?matchId=demo&since=999999`);
+  await nextMessage(ws, (m) => m.type === 'ready');
   const got = nextMessage(ws, (m) => m.type === 'chat');
   await j('/api/matches/demo/chat', { method: 'POST', token: u.body.token, body: { text: 'Great over!' } });
   const msg = await got;
@@ -329,6 +330,7 @@ test('LLM moderation: a model verdict blocks a message the blocklist would not c
 
 test('LLM commentary: grounded JSON is broadcast; invented numbers and player identities are rejected', async () => {
   const ws = await open(`${wsBase}/ws?matchId=demo&since=999999`);
+  await nextMessage(ws, (m) => m.type === 'ready');
 
   const makeResponse = (user, commentary, bowlerOverride) => {
     const facts = JSON.parse(user);
